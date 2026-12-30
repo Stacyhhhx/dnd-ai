@@ -1,0 +1,182 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// 1. Collection campaigns (ID: auto-generated)
+//    - ownerId: string (required, immutable, == request.auth.uid, size <= 128)
+//    - title: string (required, 1 <= size <= 120)
+//    - scenario: string (required, 1 <= size <= 120)
+//    - location: string (required, 1 <= size <= 120)
+//    - status: string (required, 'active' | 'completed')
+//    - character: map (required, D&D 5e sheet with bounded fields, abilities map, skills/inventory lists)
+//    - pendingCheck: map | null (optional/nullable, active dice check)
+//    - suggestedActions: list (required, size <= 6)
+//    - messages: list (required, size <= 150)
+//    - createdAt: number (required, immutable, > 0)
+//    - updatedAt: number (required, > 0)
+//
+// 2. Collection userSettings (ID: userId == request.auth.uid)
+//    - ownerId: string (required, immutable, == userId, size <= 128)
+//    - mode: string (required, 'demo' | 'openai-compatible')
+//    - preset: string (required, 'deepseek' | 'openai' | 'qwen' | 'openrouter' | 'custom')
+//    - baseUrl: string (required, size <= 300, empty or http(s) URL)
+//    - model: string (required, size <= 120)
+//    - apiKey: string (optional, size <= 512)
+//    - updatedAt: number (required, > 0)
+//
+// Access Matrix:
+// - campaigns/{campaignId}:
+//     get, list: owner only (resource.data.ownerId == request.auth.uid)
+//     create: authenticated user setting ownerId == request.auth.uid + isValidCampaign
+//     update: owner only + ownerId/createdAt immutable + isValidCampaign
+//     delete: owner only
+// - userSettings/{userId}:
+//     get: owner only (request.auth.uid == userId)
+//     list: denied
+//     create: owner only + ownerId == userId + isValidUserSettings
+//     update: owner only + ownerId immutable + isValidUserSettings
+//     delete: owner only
+// - All other paths: denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidUrl(url) {
+      return url is string
+        && url.size() <= 300
+        && (url == '' || url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidAbilities(ab) {
+      return ab is map
+        && ab.keys().hasAll(['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'])
+        && ab.keys().hasOnly(['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'])
+        && ab.STR is number && ab.STR >= 1 && ab.STR <= 30
+        && ab.DEX is number && ab.DEX >= 1 && ab.DEX <= 30
+        && ab.CON is number && ab.CON >= 1 && ab.CON <= 30
+        && ab.INT is number && ab.INT >= 1 && ab.INT <= 30
+        && ab.WIS is number && ab.WIS >= 1 && ab.WIS <= 30
+        && ab.CHA is number && ab.CHA >= 1 && ab.CHA <= 30;
+    }
+
+    function isValidCharacter(ch) {
+      return ch is map
+        && ch.keys().hasAll([
+          'name', 'race', 'className', 'background', 'alignment',
+          'level', 'xp', 'hp', 'maxHp', 'ac', 'speed', 'gold',
+          'abilities', 'proficientSkills', 'inventory', 'notes'
+        ])
+        && ch.keys().hasOnly([
+          'name', 'race', 'className', 'background', 'alignment',
+          'level', 'xp', 'hp', 'maxHp', 'ac', 'speed', 'gold',
+          'abilities', 'proficientSkills', 'inventory', 'notes'
+        ])
+        && ch.name is string && ch.name.size() >= 1 && ch.name.size() <= 60
+        && ch.race is string && ch.race.size() >= 1 && ch.race.size() <= 40
+        && ch.className is string && ch.className.size() >= 1 && ch.className.size() <= 40
+        && ch.background is string && ch.background.size() >= 1 && ch.background.size() <= 40
+        && ch.alignment is string && ch.alignment.size() >= 1 && ch.alignment.size() <= 40
+        && ch.level is number && ch.level >= 1 && ch.level <= 20
+        && ch.xp is number && ch.xp >= 0 && ch.xp <= 1000000
+        && ch.hp is number && ch.hp >= 0 && ch.hp <= 1000
+        && ch.maxHp is number && ch.maxHp >= 1 && ch.maxHp <= 1000
+        && ch.ac is number && ch.ac >= 1 && ch.ac <= 40
+        && ch.speed is number && ch.speed >= 0 && ch.speed <= 200
+        && ch.gold is number && ch.gold >= 0 && ch.gold <= 10000000
+        && isValidAbilities(ch.abilities)
+        && ch.proficientSkills is list && ch.proficientSkills.size() <= 18
+        && ch.inventory is list && ch.inventory.size() <= 50
+        && ch.notes is string && ch.notes.size() <= 300;
+    }
+
+    function isValidPendingCheck(pc) {
+      return pc == null
+        || (
+          pc is map
+          && pc.keys().hasAll(['id', 'label', 'ability', 'dc', 'reason', 'mode'])
+          && pc.keys().hasOnly(['id', 'label', 'ability', 'skill', 'dc', 'reason', 'mode'])
+          && pc.id is string && pc.id.size() >= 1 && pc.id.size() <= 80
+          && pc.label is string && pc.label.size() >= 1 && pc.label.size() <= 100
+          && pc.ability in ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA']
+          && (!('skill' in pc) || pc.skill == null || (pc.skill is string && pc.skill.size() <= 40))
+          && pc.dc is number && pc.dc >= 1 && pc.dc <= 35
+          && pc.reason is string && pc.reason.size() <= 200
+          && pc.mode in ['normal', 'advantage', 'disadvantage']
+        );
+    }
+
+    function isValidCampaign(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'scenario', 'location', 'status',
+          'character', 'pendingCheck', 'suggestedActions', 'messages',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'scenario', 'location', 'status',
+          'character', 'pendingCheck', 'suggestedActions', 'messages',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.scenario is string && data.scenario.size() >= 1 && data.scenario.size() <= 120
+        && data.location is string && data.location.size() >= 1 && data.location.size() <= 120
+        && data.status in ['active', 'completed']
+        && isValidCharacter(data.character)
+        && isValidPendingCheck(data.pendingCheck)
+        && data.suggestedActions is list && data.suggestedActions.size() <= 6
+        && data.messages is list && data.messages.size() <= 150
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    function isValidUserSettings(data) {
+      return data.keys().hasAll(['ownerId', 'mode', 'preset', 'baseUrl', 'model', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'mode', 'preset', 'baseUrl', 'model', 'apiKey', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.mode in ['demo', 'openai-compatible']
+        && data.preset in ['deepseek', 'openai', 'qwen', 'openrouter', 'custom']
+        && isValidUrl(data.baseUrl)
+        && data.model is string && data.model.size() <= 120
+        && (!('apiKey' in data) || (data.apiKey is string && data.apiKey.size() <= 512))
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    match /campaigns/{campaignId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidCampaign(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidCampaign(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /userSettings/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && request.resource.data.ownerId == userId
+        && isValidUserSettings(request.resource.data);
+      allow update: if isOwner(userId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidUserSettings(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

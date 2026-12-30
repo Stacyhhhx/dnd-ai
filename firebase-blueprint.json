@@ -1,0 +1,113 @@
+{
+  "entities": {
+    "Campaign": {
+      "title": "Campaign",
+      "description": "A solo D&D 5e campaign with character sheet, dice check state, and narrative history owned by a signed-in player.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the campaign owner.",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Campaign title.",
+          "maxLength": 120
+        },
+        "scenario": {
+          "type": "string",
+          "description": "Selected starting scenario or world setting.",
+          "maxLength": 120
+        },
+        "location": {
+          "type": "string",
+          "description": "Current in-game location.",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "description": "Campaign lifecycle status.",
+          "enum": ["active", "completed"]
+        },
+        "character": {
+          "type": "object",
+          "description": "Full D&D 5e character sheet including abilities, skills, HP, AC, and inventory."
+        },
+        "pendingCheck": {
+          "type": "object",
+          "description": "Active dice check requested by the AI DM, or null if none is pending."
+        },
+        "suggestedActions": {
+          "type": "array",
+          "description": "Contextual action suggestions from the AI DM."
+        },
+        "messages": {
+          "type": "array",
+          "description": "Ordered narrative log of DM prompts, player actions, and dice rolls."
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when the campaign was created."
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when the campaign was last updated."
+        }
+      },
+      "required": ["ownerId", "title", "scenario", "location", "status", "character", "messages", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user AI DM OpenAI-compatible provider preferences synced across devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "maxLength": 128
+        },
+        "mode": {
+          "type": "string",
+          "description": "DM engine mode: demo or openai-compatible.",
+          "enum": ["demo", "openai-compatible"]
+        },
+        "preset": {
+          "type": "string",
+          "description": "Provider preset identifier.",
+          "maxLength": 64
+        },
+        "baseUrl": {
+          "type": "string",
+          "description": "OpenAI-compatible API base URL.",
+          "maxLength": 300
+        },
+        "model": {
+          "type": "string",
+          "description": "Model identifier.",
+          "maxLength": 120
+        },
+        "apiKey": {
+          "type": "string",
+          "description": "Optional user-supplied API key for their chosen OpenAI-compatible provider.",
+          "maxLength": 512
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when settings were last updated."
+        }
+      },
+      "required": ["ownerId", "mode", "preset", "baseUrl", "model", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/campaigns/{campaignId}": {
+      "schema": "Campaign",
+      "description": "User-owned D&D 5e campaigns synced across devices."
+    },
+    "/userSettings/{userId}": {
+      "schema": "UserSettings",
+      "description": "Per-user AI DM provider configuration keyed by Firebase Auth UID."
+    }
+  }
+}
