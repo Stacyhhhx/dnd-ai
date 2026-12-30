@@ -390,11 +390,26 @@ function deriveState(
     (character.inventory.includes(cfg.npcRewardItem) ? 1 : 0);
 
   let route: AdventureState['route'] = 'none';
-  if (dmTexts.includes(cfg.puzzleLocation) || character.inventory.includes(cfg.puzzleRewardItem)) {
+  if (
+    location === cfg.puzzleLocation ||
+    dmTexts.includes(cfg.puzzleLocation) ||
+    dmTexts.includes(cfg.puzzleIntro.slice(0, 12)) ||
+    character.inventory.includes(cfg.puzzleRewardItem)
+  ) {
     route = 'puzzle';
-  } else if (dmTexts.includes(cfg.stealthLocation) || character.inventory.includes(cfg.stealthRewardItem)) {
+  } else if (
+    location === cfg.stealthLocation ||
+    dmTexts.includes(cfg.stealthLocation) ||
+    dmTexts.includes(cfg.stealthIntro.slice(0, 12)) ||
+    character.inventory.includes(cfg.stealthRewardItem)
+  ) {
     route = 'stealth';
-  } else if (dmTexts.includes(cfg.combatWingLocation) || character.inventory.includes(cfg.combatWingRewardItem)) {
+  } else if (
+    location === cfg.combatWingLocation ||
+    dmTexts.includes(cfg.combatWingLocation) ||
+    dmTexts.includes(cfg.combatWingIntro.slice(0, 12)) ||
+    character.inventory.includes(cfg.combatWingRewardItem)
+  ) {
     route = 'combat';
   }
 
@@ -404,12 +419,12 @@ function deriveState(
   } else if (dmTexts.includes(cfg.innerSanctumLocation) || location.includes(cfg.innerSanctumLocation)) {
     stage = 4;
   } else if (route !== 'none') {
-    // Check if branch was already resolved
     const branchDone =
       character.inventory.includes(cfg.puzzleRewardItem) ||
       character.inventory.includes(cfg.stealthRewardItem) ||
       character.inventory.includes(cfg.combatWingRewardItem) ||
-      dmTexts.includes('通往更深处的道路已经敞开');
+      dmTexts.includes('通往更深处的道路已经敞开') ||
+      dmTexts.includes('勉强甩开追兵');
     stage = branchDone ? 3 : 2;
   } else if (dmTexts.includes(cfg.forkLocation) || location.includes(cfg.forkLocation)) {
     stage = 1;
@@ -478,6 +493,34 @@ export function generateDemoDMResponse(params: {
       location,
       pendingCheck: null,
       suggestedActions: ['点击顶部「切换真实 AI 模型」续写无限自由剧情'],
+    };
+  }
+
+  // 0.5 Resolve Death Saving Throw when player dropped to 0 HP
+  if (roll && roll.label.includes('死亡豁免')) {
+    if (roll.outcome === 'crit_success' || roll.outcome === 'success') {
+      const recoverHp = roll.outcome === 'crit_success' ? 4 : 2;
+      return {
+        narrative: `${roll.outcome === 'crit_success' ? '【大成功！奇迹复苏！】' : '【死亡豁免成功！】'}${character.name} 凭借顽强的求生意志死死抓住最后一丝意识，强撑着重新站了起来（恢复 ${recoverHp} 点生命值）！此刻你命悬一线，必须立刻决定是否饮用药水或孤注一掷！`,
+        location,
+        pendingCheck: null,
+        stateUpdates: { hpDelta: recoverHp },
+        suggestedActions: [
+          '立刻饮用背包里的治疗药水回复生命',
+          st.stage === 5 ? `咬牙继续迎战 ${cfg.bossName}` : '勉强稳住呼吸，小心翼翼地撤向掩体',
+        ],
+      };
+    }
+    const lostGold = Math.min(character.gold, 10);
+    return {
+      narrative: `【死亡豁免失败 · 重伤力竭】眼前彻底陷入黑暗，${character.name} 终因伤势过重倒在冰冷的地面上。所幸数小时后过路的巡林客发现了昏迷的你，将你拖回安全营地保住了性命（途中遗失 ${lostGold} 金币），但本次行动宣告失败……\n\n—— 本场离线剧本冒险已完结（战败结局 · 重伤撤退）。你可以返回大厅重新挑战，或切换真实 AI 模型开启新的冒险！`,
+      location: `${cfg.baseArea} · 营地伤兵帐`,
+      pendingCheck: null,
+      stateUpdates: {
+        ...(lostGold > 0 ? { goldDelta: -lostGold } : {}),
+        location: `${cfg.baseArea} · 营地伤兵帐`,
+      },
+      suggestedActions: ['返回大厅开启新冒险或切换真实 AI 模型'],
     };
   }
 
@@ -613,6 +656,28 @@ export function generateDemoDMResponse(params: {
             location: end.location,
           },
           suggestedActions: ['点击顶部「切换真实 AI 模型」续写无限自由剧情'],
+        };
+      }
+
+      const remainingPlayerHp = Math.max(0, character.hp - dmgToPlayer);
+      if (remainingPlayerHp <= 0) {
+        return {
+          narrative: `${combatNarration}\n\n**${character.name} 生命值归零，重伤倒地！** 视线逐渐模糊，你必须立刻进行一次 **D&D 死亡豁免检定（DC 10）** 来决定生死存亡！`,
+          location: `${cfg.bossLocation} (Boss HP ${nextBossHp}/${st.bossMaxHp})`,
+          pendingCheck: {
+            id: `death-save-${Date.now()}`,
+            label: '死亡豁免检定 (体质)',
+            ability: 'CON',
+            skill: null,
+            dc: 10,
+            reason: '生命值归零！掷出 10 或以上即可稳住伤势重返战场，失败则行动彻底败北',
+            mode: 'normal',
+          },
+          stateUpdates: {
+            ...(dmgToPlayer > 0 ? { hpDelta: -dmgToPlayer } : {}),
+            location: `${cfg.bossLocation} (Boss HP ${nextBossHp}/${st.bossMaxHp})`,
+          },
+          suggestedActions: [],
         };
       }
 
@@ -784,6 +849,51 @@ export function generateDemoDMResponse(params: {
           : cfg.combatWingRewardItem;
 
     if (roll) {
+      // Resolving follow-up emergency escape check after a failed branch attempt
+      if (roll.label.includes('紧急突围')) {
+        if (roll.outcome === 'crit_success' || roll.outcome === 'success') {
+          return {
+            narrative: `【突围成功！】你在千钧一发之际翻滚穿过正在闭合的石门，勉强甩开追兵！虽然没能拿到这片区域的隐藏战利品，但你总算保住了性命并抵达内殿前廊。`,
+            location,
+            pendingCheck: null,
+            stateUpdates: { xpDelta: 20 },
+            suggestedActions: [
+              '赶紧短暂休整或饮用药水恢复状态',
+              '整理心情，继续深入内殿',
+            ],
+          };
+        }
+        const extraDmg = 3;
+        const leftHp = Math.max(0, character.hp - extraDmg);
+        if (leftHp <= 0) {
+          return {
+            narrative: `【突围失败！】追兵的重击狠狠砸在你的背上（HP -${extraDmg}），**${character.name} 生命值归零，重伤倒地！** 请立刻进行 **死亡豁免检定（DC 10）**！`,
+            location,
+            pendingCheck: {
+              id: `death-save-${Date.now()}`,
+              label: '死亡豁免检定 (体质)',
+              ability: 'CON',
+              skill: null,
+              dc: 10,
+              reason: '生命值归零！掷出 10 或以上即可勉强挣扎脱险，失败则行动败北',
+              mode: 'normal',
+            },
+            stateUpdates: { hpDelta: -extraDmg },
+            suggestedActions: [],
+          };
+        }
+        return {
+          narrative: `【突围受挫！】你在逃窜时又挨了追兵一记狠击（HP -${extraDmg}），狼狈撞开暗门滚入内殿前廊，勉强甩开追兵！此刻伤势不轻，建议先处理伤口。`,
+          location,
+          pendingCheck: null,
+          stateUpdates: { hpDelta: -extraDmg, xpDelta: 10 },
+          suggestedActions: [
+            '立刻饮用治疗药水或短暂休整',
+            '强忍伤痛，继续深入内殿',
+          ],
+        };
+      }
+
       if (roll.outcome === 'crit_success' || roll.outcome === 'success') {
         return {
           narrative: `${roll.outcome === 'crit_success' ? '【大成功！】' : '检定成功！'}你的策略大获全胜！你成功获得了关键战利品「${rewardItem}」（将在最终首领战中为你提供巨大优势），通往更深处的道路已经敞开！`,
@@ -800,18 +910,56 @@ export function generateDemoDMResponse(params: {
           ],
         };
       }
+
+      // First branch check failed -> real dramatic consequence + forced emergency escape check!
+      const dmg = roll.outcome === 'crit_failure' ? 5 : 4;
+      const lostGold = st.route === 'combat' ? Math.min(character.gold, 5) : 0;
+      const failText =
+        st.route === 'stealth'
+          ? `【潜行暴露！】你的靴底踢翻了地上的青铜护盾，刺耳的金属撞击声响彻暗廊！巡逻守卫瞬间锁定了你的位置，一道凌厉的挥砍划破你的侧腹（HP -${dmg}），你**彻底错失了「${rewardItem}」**，而且守卫正从两侧合围！`
+          : st.route === 'puzzle'
+            ? `【机关反噬！】错误的星象相位瞬间引爆了防御结界！炽热的奥术雷弧劈中你的胸口（HP -${dmg}），「${rewardItem}」在能量震荡中彻底碎裂，头顶的石块开始轰隆崩塌！`
+            : `【强攻受阻！】守卫沉重的长戟正面震飞了你的格挡（HP -${dmg}${lostGold > 0 ? `，混乱中遗失 ${lostGold} 金币` : ''}），你被逼退至墙角，**未能夺取「${rewardItem}」**，必须立刻突围！`;
+
+      const leftHp = Math.max(0, character.hp - dmg);
+      if (leftHp <= 0) {
+        return {
+          narrative: `${failText}\n\n**${character.name} 生命值归零，重伤倒地！** 请立刻进行 **死亡豁免检定（DC 10）**！`,
+          location,
+          pendingCheck: {
+            id: `death-save-${Date.now()}`,
+            label: '死亡豁免检定 (体质)',
+            ability: 'CON',
+            skill: null,
+            dc: 10,
+            reason: '生命值归零！掷出 10 或以上稳住伤势，失败则行动败北',
+            mode: 'normal',
+          },
+          stateUpdates: {
+            hpDelta: -dmg,
+            ...(lostGold > 0 ? { goldDelta: -lostGold } : {}),
+          },
+          suggestedActions: [],
+        };
+      }
+
       return {
-        narrative: `检定未通过！机关反噬或守卫反击让你受了些伤（HP -3），虽然错失了隐藏战利品，但你强行打开了暗门，通往更深处的道路已经敞开。`,
+        narrative: `${failText}\n\n危急关头，你必须立刻掷骰**紧急突围**，否则将被守卫与落石彻底困死！`,
         location,
-        pendingCheck: null,
-        stateUpdates: {
-          hpDelta: -3,
-          xpDelta: 20,
+        pendingCheck: {
+          id: `escape-${Date.now()}`,
+          label: '紧急突围 / 特技闪避检定 (敏捷)',
+          ability: 'DEX',
+          skill: 'acrobatics',
+          dc: 13,
+          reason: '从守卫合围与机关反噬中强行杀出重围，避免再次重创',
+          mode: 'normal',
         },
-        suggestedActions: [
-          '包扎伤口，短暂休整一下',
-          '立刻沿暗门深入内殿',
-        ],
+        stateUpdates: {
+          hpDelta: -dmg,
+          ...(lostGold > 0 ? { goldDelta: -lostGold } : {}),
+        },
+        suggestedActions: [],
       };
     }
 
@@ -834,7 +982,7 @@ export function generateDemoDMResponse(params: {
         reason: activeCheck.reason,
         mode: st.cluesFound > 0 ? 'advantage' : 'normal',
       },
-      suggestedActions: ['投掷检定突破当前区域'],
+      suggestedActions: [],
     };
   }
 
@@ -856,7 +1004,7 @@ export function generateDemoDMResponse(params: {
           mode: st.cluesFound > 0 ? 'advantage' : 'normal',
         },
         stateUpdates: { location: cfg.puzzleLocation },
-        suggestedActions: ['投掷检定破解机关', '或者先退回大厅选择另一条路'],
+        suggestedActions: [],
       };
     }
 
@@ -874,7 +1022,7 @@ export function generateDemoDMResponse(params: {
           mode: 'normal',
         },
         stateUpdates: { location: cfg.stealthLocation },
-        suggestedActions: ['投掷隐匿检定悄然潜入'],
+        suggestedActions: [],
       };
     }
 
@@ -892,7 +1040,7 @@ export function generateDemoDMResponse(params: {
           mode: 'normal',
         },
         stateUpdates: { location: cfg.combatWingLocation },
-        suggestedActions: ['投掷力量检定正面突破'],
+        suggestedActions: [],
       };
     }
 
@@ -901,7 +1049,7 @@ export function generateDemoDMResponse(params: {
       location: cfg.forkLocation,
       pendingCheck: null,
       suggestedActions: [
-        '走左侧路线：探索解谜区域，寻找削弱 Boss 的秘密',
+        '走左侧路线：探索解谜区域，寻找削弱首领的秘密',
         '走右侧暗道：潜行绕过守卫，窃取附魔武器',
         '正面强攻右侧守卫，强行杀出一条血路',
       ],
@@ -929,14 +1077,16 @@ export function generateDemoDMResponse(params: {
         ],
       };
     }
+    const ambushDmg = roll.outcome === 'crit_failure' ? 4 : 3;
     return {
-      narrative: `检定未能完全成功，${cfg.npcName} 仍显得心有余悸，只匆匆指了指前方主入口的方向便躲回暗处。不过你至少摸清了敌人的大致去向！`,
+      narrative: `【交涉失败！】${cfg.npcName} 惊慌失措地推开你，拒绝交出「${cfg.npcRewardItem}」并转身逃入暗处！你们的争执声惊动了附近游荡的暗哨，一支冷箭从阴影中射出擦伤了你的手臂（HP -${ambushDmg}）！`,
       location: cfg.npcLocation,
       pendingCheck: null,
-      stateUpdates: { xpDelta: 15 },
+      stateUpdates: { hpDelta: -ambushDmg, xpDelta: 10 },
       suggestedActions: [
-        `前往${cfg.forkLocation}，正式深入冒险`,
-        '仔细调查周围散落的痕迹与线索',
+        `强忍伤痛，前往${cfg.forkLocation}深入冒险`,
+        '先仔细调查周围散落的痕迹与线索',
+        '找处隐蔽角落短暂休整一下',
       ],
     };
   }

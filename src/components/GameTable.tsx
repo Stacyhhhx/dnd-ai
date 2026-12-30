@@ -610,7 +610,7 @@ export function GameTable({
 
         {/* Action Chips & Input Bar */}
         <div className="border-t border-white/10 bg-[#171310] px-4 py-3 sm:px-6">
-          {suggestedActions.length > 0 && !dmLoading && (
+          {!pendingCheck && suggestedActions.length > 0 && !dmLoading && (
             <div className="mb-2.5 flex flex-wrap gap-2">
               {suggestedActions.map((act, idx) => (
                 <button
@@ -632,7 +632,11 @@ export function GameTable({
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               disabled={dmLoading}
-              placeholder="描述你的行动、台词或应对策略（例如：我抽出火把照亮石壁，并仔细聆听门后的动静）..."
+              placeholder={
+                pendingCheck
+                  ? '请点击上方「投掷 d20 判定」完成检定，或在此输入其他应对策略...'
+                  : '描述你的行动、台词或应对策略（例如：我抽出火把照亮石壁，并仔细聆听门后的动静）...'
+              }
               className="flex-1 rounded-xl border border-white/15 bg-[#13100e] px-4 py-2.5 text-sm text-[#f2e8d9] outline-none transition placeholder:text-[#786a59] focus:border-[#d4a359]"
             />
             <button
