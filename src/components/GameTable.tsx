@@ -608,47 +608,97 @@ export function GameTable({
           </div>
         )}
 
-        {/* Action Chips & Input Bar */}
-        <div className="border-t border-white/10 bg-[#171310] px-4 py-3 sm:px-6">
-          {!pendingCheck && suggestedActions.length > 0 && !dmLoading && (
-            <div className="mb-2.5 flex flex-wrap gap-2">
-              {suggestedActions.map((act, idx) => (
-                <button
-                  key={`${act}-${idx}`}
-                  type="button"
-                  onClick={() => onSendPlayerAction(act, null)}
-                  className="rounded-full border border-[#d4a359]/30 bg-[#d4a359]/10 px-3 py-1 text-xs text-[#e9c47c] transition hover:border-[#d4a359] hover:bg-[#d4a359]/20"
-                >
-                  {act}
-                </button>
-              ))}
-            </div>
-          )}
+        {/* Action Area: Pure Choice Buttons in Offline Mode, Free Input + Chips in Real AI Mode */}
+        <div className="border-t border-white/10 bg-[#171310] px-4 py-3.5 sm:px-6">
+          {isDemoMode ? (
+            <div className="space-y-3">
+              {pendingCheck ? (
+                <div className="flex items-center justify-between gap-2 text-xs text-[#b9aa96]">
+                  <span>当前处于事件检定节点，请点击上方「投掷 d20 判定」推进剧情。</span>
+                </div>
+              ) : (
+                !dmLoading && (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {(suggestedActions.length > 0
+                      ? suggestedActions
+                      : ['继续探索前方区域', '返回冒险大厅']
+                    ).map((act, idx) => (
+                      <button
+                        key={`${act}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          if (act.includes('切换真实 AI 模型') || act.includes('接入真实 AI 模型')) {
+                            onOpenAISettings();
+                          } else if (act.includes('返回大厅') || act.includes('返回冒险大厅')) {
+                            onBackToLobby();
+                          } else {
+                            onSendPlayerAction(act, null);
+                          }
+                        }}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[#d4a359]/35 bg-[#231b14] px-3.5 py-2.5 text-left text-xs font-medium text-[#f2e8d9] transition hover:border-[#d4a359] hover:bg-[#d4a359]/15"
+                      >
+                        <span>{act}</span>
+                        <span className="shrink-0 text-[#d4a359]">→</span>
+                      </button>
+                    ))}
+                  </div>
+                )
+              )}
 
-          <form onSubmit={handleSubmitAction} className="flex items-center gap-2.5">
-            <input
-              id="player-action-input"
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              disabled={dmLoading}
-              placeholder={
-                pendingCheck
-                  ? '请点击上方「投掷 d20 判定」完成检定，或在此输入其他应对策略...'
-                  : '描述你的行动、台词或应对策略（例如：我抽出火把照亮石壁，并仔细聆听门后的动静）...'
-              }
-              className="flex-1 rounded-xl border border-white/15 bg-[#13100e] px-4 py-2.5 text-sm text-[#f2e8d9] outline-none transition placeholder:text-[#786a59] focus:border-[#d4a359]"
-            />
-            <button
-              id="send-action-btn"
-              type="submit"
-              disabled={dmLoading || !inputText.trim()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#d4a359] px-4 py-2.5 text-sm font-semibold text-[#13100e] transition hover:bg-[#e9c47c] disabled:opacity-45"
-            >
-              <Send className="h-4 w-4" />
-              <span className="hidden sm:inline">行动</span>
-            </button>
-          </form>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-[11px] text-[#847563]">
+                <span>离线剧本模式仅支持选项分支交互 · 接入真实 AI 模型即可解锁自由文字输入与无限剧情</span>
+                <button
+                  type="button"
+                  onClick={onOpenAISettings}
+                  className="font-semibold text-[#d4a359] underline-offset-2 hover:text-[#e9c47c] hover:underline"
+                >
+                  接入真实 AI 模型
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {!pendingCheck && suggestedActions.length > 0 && !dmLoading && (
+                <div className="mb-2.5 flex flex-wrap gap-2">
+                  {suggestedActions.map((act, idx) => (
+                    <button
+                      key={`${act}-${idx}`}
+                      type="button"
+                      onClick={() => onSendPlayerAction(act, null)}
+                      className="rounded-full border border-[#d4a359]/30 bg-[#d4a359]/10 px-3 py-1 text-xs text-[#e9c47c] transition hover:border-[#d4a359] hover:bg-[#d4a359]/20"
+                    >
+                      {act}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <form onSubmit={handleSubmitAction} className="flex items-center gap-2.5">
+                <input
+                  id="player-action-input"
+                  type="text"
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  disabled={dmLoading}
+                  placeholder={
+                    pendingCheck
+                      ? '请点击上方「投掷 d20 判定」完成检定，或在此输入其他应对策略...'
+                      : '描述你的行动、台词或应对策略（例如：我抽出火把照亮石壁，并仔细聆听门后的动静）...'
+                  }
+                  className="flex-1 rounded-xl border border-white/15 bg-[#13100e] px-4 py-2.5 text-sm text-[#f2e8d9] outline-none transition placeholder:text-[#786a59] focus:border-[#d4a359]"
+                />
+                <button
+                  id="send-action-btn"
+                  type="submit"
+                  disabled={dmLoading || !inputText.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#d4a359] px-4 py-2.5 text-sm font-semibold text-[#13100e] transition hover:bg-[#e9c47c] disabled:opacity-45"
+                >
+                  <Send className="h-4 w-4" />
+                  <span className="hidden sm:inline">行动</span>
+                </button>
+              </form>
+            </>
+          )}
         </div>
       </section>
     </div>
