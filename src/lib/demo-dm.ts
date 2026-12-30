@@ -468,12 +468,53 @@ function getPrimaryCombatAbility(character: CharacterSheet): { ability: AbilityK
   return { ability: 'STR', label: '近战武器攻击 (力量)' };
 }
 
+function withDeathSaveGuard(
+  character: CharacterSheet,
+  reply: DMResponsePayload
+): DMResponsePayload {
+  if (reply.narrative.includes('本场离线剧本冒险已完结')) return reply;
+  if (reply.pendingCheck?.label.includes('死亡豁免')) return reply;
+
+  const hpDelta = reply.stateUpdates?.hpDelta ?? 0;
+  const projectedHp = Math.max(0, Math.min(character.maxHp, character.hp + hpDelta));
+
+  if (projectedHp <= 0) {
+    return {
+      ...reply,
+      narrative: `${reply.narrative}\n\n**${character.name} 生命值归零（0/${character.maxHp}），重伤倒地！** 视线逐渐模糊，你必须立刻进行一次 **D&D 死亡豁免检定（体质 DC 10）** 来决定生死存亡！`,
+      pendingCheck: {
+        id: `death-save-${Date.now()}`,
+        label: '死亡豁免检定 (体质)',
+        ability: 'CON',
+        skill: null,
+        dc: 10,
+        reason: '生命值归零！掷出 10 或以上即可稳住伤势重返战场，失败则行动彻底败北',
+        mode: 'normal',
+      },
+      suggestedActions: [],
+    };
+  }
+
+  return reply;
+}
+
 /**
  * Rich multi-chapter, branching-route, multi-round tactical Boss D&D 5e offline DM engine.
  * Supports free exploration, NPC dialogue, inventory potion use, short rests, route branching,
  * and multi-round Boss fights so players experience a genuine 12-20+ turn RPG session.
  */
 export function generateDemoDMResponse(params: {
+  character: CharacterSheet;
+  scenario?: string;
+  location: string;
+  actionText: string;
+  roll?: DiceRollRecord | null;
+  history: CampaignMessage[];
+}): DMResponsePayload {
+  return withDeathSaveGuard(params.character, generateDemoDMResponseCore(params));
+}
+
+function generateDemoDMResponseCore(params: {
   character: CharacterSheet;
   scenario?: string;
   location: string;
@@ -500,13 +541,14 @@ export function generateDemoDMResponse(params: {
   if (roll && roll.label.includes('死亡豁免')) {
     if (roll.outcome === 'crit_success' || roll.outcome === 'success') {
       const recoverHp = roll.outcome === 'crit_success' ? 4 : 2;
+      const hasPotion = character.inventory.some((i) => i.includes('药水') || i.includes('药剂'));
       return {
         narrative: `${roll.outcome === 'crit_success' ? '【大成功！奇迹复苏！】' : '【死亡豁免成功！】'}${character.name} 凭借顽强的求生意志死死抓住最后一丝意识，强撑着重新站了起来（恢复 ${recoverHp} 点生命值）！此刻你命悬一线，必须立刻决定是否饮用药水或孤注一掷！`,
         location,
         pendingCheck: null,
         stateUpdates: { hpDelta: recoverHp },
         suggestedActions: [
-          '立刻饮用背包里的治疗药水回复生命',
+          ...(hasPotion ? ['立刻饮用背包里的治疗药水回复生命'] : []),
           st.stage === 5 ? `咬牙继续迎战 ${cfg.bossName}` : '勉强稳住呼吸，小心翼翼地撤向掩体',
         ],
       };
@@ -520,7 +562,25 @@ export function generateDemoDMResponse(params: {
         ...(lostGold > 0 ? { goldDelta: -lostGold } : {}),
         location: `${cfg.baseArea} · 营地伤兵帐`,
       },
-      suggestedActions: ['返回大厅开启新冒险或切换真实 AI 模型'],
+      suggestedActions: ['返回冒险大厅', '点击顶部「切换真实 AI 模型」开启新冒险'],
+    };
+  }
+
+  // 0.6 Global 0-HP guard: never allow normal actions while unconscious at 0 HP
+  if (character.hp <= 0) {
+    return {
+      narrative: `**${character.name} 当前生命值为 0/${character.maxHp}，正处于濒死倒地状态！** 在采取任何其他行动前，你必须先进行一次 **D&D 死亡豁免检定（体质 DC 10）**！`,
+      location,
+      pendingCheck: {
+        id: `death-save-${Date.now()}`,
+        label: '死亡豁免检定 (体质)',
+        ability: 'CON',
+        skill: null,
+        dc: 10,
+        reason: '生命值归零！掷出 10 或以上即可稳住伤势重返战场，失败则行动彻底败北',
+        mode: 'normal',
+      },
+      suggestedActions: [],
     };
   }
 
