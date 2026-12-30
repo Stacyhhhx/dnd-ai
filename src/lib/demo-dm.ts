@@ -7,918 +7,456 @@ import type {
   PendingCheck,
   SkillKey,
 } from '@/types/dnd';
+import { getAbilityModifier } from '@/lib/dnd-rules';
 
-type IntentKind = 'stealth' | 'social' | 'arcana' | 'combat' | 'explore';
+type ScenarioId = 'whispering-ruins' | 'harbor-tavern' | 'frost-monastery';
 
-interface ActBranch {
-  narrative: string;
-  checkLabel: string;
-  ability: AbilityKey;
-  skill: SkillKey;
-  dc: number;
-  reason: string;
-  suggestedActions: string[];
+interface AdventureState {
+  scenarioId: ScenarioId;
+  stage: number; // 0..6 progression stages
+  route: 'none' | 'puzzle' | 'stealth' | 'combat';
+  cluesFound: number;
+  npcTalked: boolean;
+  rested: boolean;
+  bossHp: number;
+  bossMaxHp: number;
+  bossShieldBroken: boolean;
+  bossPhase: number;
+  finished: boolean;
 }
 
-interface ScenarioAct {
-  actTitle: string;
-  location: string;
-  branches: Record<IntentKind, ActBranch>;
-  outcomes: {
-    crit_success: {
-      narrative: string;
-      hpDelta?: number;
-      xpDelta: number;
-      goldDelta?: number;
-      addItems?: string[];
-    };
-    success: {
-      narrative: string;
-      hpDelta?: number;
-      xpDelta: number;
-      goldDelta?: number;
-      addItems?: string[];
-    };
-    failure: {
-      narrative: string;
-      hpDelta: number;
-      xpDelta: number;
-    };
-    crit_failure: {
-      narrative: string;
-      hpDelta: number;
-      xpDelta: number;
-    };
-  };
-  nextPrompts: string[];
-}
-
-interface ScenarioScript {
-  id: string;
+interface ScenarioConfig {
+  id: ScenarioId;
   matchKeyword: string;
-  acts: ScenarioAct[];
+  baseArea: string;
+  npcName: string;
+  npcLocation: string;
+  npcDialogue: string;
+  npcCheck: { label: string; ability: AbilityKey; skill: SkillKey; dc: number; reason: string };
+  npcRewardItem: string;
+  clueLocation: string;
+  clueText: string;
+  clueItem: string;
+  forkLocation: string;
+  forkIntro: string;
+  puzzleLocation: string;
+  puzzleIntro: string;
+  puzzleCheck: { label: string; ability: AbilityKey; skill: SkillKey; dc: number; reason: string };
+  puzzleRewardItem: string;
+  stealthLocation: string;
+  stealthIntro: string;
+  stealthCheck: { label: string; ability: AbilityKey; skill: SkillKey; dc: number; reason: string };
+  stealthRewardItem: string;
+  combatWingLocation: string;
+  combatWingIntro: string;
+  combatWingCheck: { label: string; ability: AbilityKey; skill: SkillKey; dc: number; reason: string };
+  combatWingRewardItem: string;
+  innerSanctumLocation: string;
+  innerSanctumIntro: string;
+  innerCheck: { label: string; ability: AbilityKey; skill: SkillKey; dc: number; reason: string };
+  bossName: string;
+  bossMaxHp: number;
+  bossAc: number;
+  bossLocation: string;
+  bossIntro: string;
+  bossPhase2Text: string;
+  bossAttackName: string;
   endings: {
-    triumph: {
-      title: string;
-      location: string;
-      narrative: string;
-      xpDelta: number;
-      goldDelta: number;
-      addItems: string[];
-    };
-    bittersweet: {
-      title: string;
-      location: string;
-      narrative: string;
-      xpDelta: number;
-      goldDelta: number;
-      addItems: string[];
-    };
-    narrowEscape: {
-      title: string;
-      location: string;
-      narrative: string;
-      hpDelta: number;
-      xpDelta: number;
-    };
+    perfect: { title: string; location: string; narrative: string; item: string };
+    victory: { title: string; location: string; narrative: string; item: string };
+    mercyOrEscape: { title: string; location: string; narrative: string; item: string };
   };
 }
 
-function detectIntent(text: string): IntentKind {
-  const s = text.toLowerCase();
-  if (/(潜行|悄悄|隐藏|偷|窥探|暗中|尾随|绕后|撬锁)/.test(s)) return 'stealth';
-  if (/(交涉|说服|质问|谈判|安抚|对话|打听|套话|威吓|表明|沟通)/.test(s)) return 'social';
-  if (/(符文|法阵|奥秘|调查|古籍|铭文|破解|检查|线索|解咒|星象|研究)/.test(s)) return 'arcana';
-  if (/(攻击|战斗|武器|正面|强攻|冲锋|格挡|迎击|破门|挥剑|施法轰)/.test(s)) return 'combat';
-  return 'explore';
-}
-
-const SCRIPTS: ScenarioScript[] = [
-  {
+const SCENARIO_CONFIGS: Record<ScenarioId, ScenarioConfig> = {
+  'whispering-ruins': {
     id: 'whispering-ruins',
     matchKeyword: '微光森林',
-    acts: [
-      {
-        actTitle: '第一幕 · 遗迹前庭',
-        location: '微光森林 · 星纹前庭',
-        branches: {
-          stealth: {
-            narrative:
-              '【第一幕 · 星纹前庭】你借着藤蔓阴影悄然滑下石阶。前庭中央立着两具巡逻的青铜遗迹哨兵，地面刻满微光星轨，商队遗落的货箱就堆在祭坛左侧。',
-            checkLabel: '隐匿检定 (敏捷)',
-            ability: 'DEX',
-            skill: 'stealth',
-            dc: 12,
-            reason: '避开青铜哨兵的视野，悄无声息地接近商队货箱',
-            suggestedActions: ['投掷隐匿检定绕过哨兵', '改用调查检查星轨机关'],
-          },
-          social: {
-            narrative:
-              '【第一幕 · 星纹前庭】你试着高声呼喊失踪商队的名字。回声在石穹中荡开，一名被困在石柱后的年轻商队学徒探出头，惊恐地朝你比划噤声手势——两具青铜哨兵正朝这边转头！',
-            checkLabel: '游说 / 安抚检定 (魅力)',
-            ability: 'CHA',
-            skill: 'persuasion',
-            dc: 12,
-            reason: '迅速稳住惊慌的学徒，让他配合你撤入掩体并交代情报',
-            suggestedActions: ['投掷游说检定稳住学徒', '立刻拔出武器迎战哨兵'],
-          },
-          arcana: {
-            narrative:
-              '【第一幕 · 星纹前庭】你蹲下身细察地面流动的淡金星纹，发现它们构成了一座上古精灵的识别法阵。商队显然误触了外围节点，才唤醒了沉睡的青铜守卫。',
-            checkLabel: '奥秘检定 (智力)',
-            ability: 'INT',
-            skill: 'arcana',
-            dc: 12,
-            reason: '逆向改写外围星纹，暂时休眠前庭的守卫法阵',
-            suggestedActions: ['投掷奥秘检定休眠法阵', '沿着安全边缘继续深入'],
-          },
-          combat: {
-            narrative:
-              '【第一幕 · 星纹前庭】你果断亮出兵刃冲入前庭！青铜哨兵眼眶骤然亮起红光，沉重的戟刃带着破风声朝你横扫而来，空气中弥漫着古老金属的震颤。',
-            checkLabel: '力量冲击检定 (运动)',
-            ability: 'STR',
-            skill: 'athletics',
-            dc: 13,
-            reason: '抢占先手击溃青铜哨兵的平衡，抢夺通道控制权',
-            suggestedActions: ['投掷力量检定迎面破敌', '翻滚寻找石柱掩体'],
-          },
-          explore: {
-            narrative:
-              '【第一幕 · 星纹前庭】你沿苔藓石阶步入半塌的穹顶大厅。潮湿的空气中混杂着臭氧与旧羊皮纸的气味，地面的青铜星轨一路延伸至深处那扇刻满月相浮雕的大门。',
-            checkLabel: '察觉检定 (感知)',
-            ability: 'WIS',
-            skill: 'perception',
-            dc: 12,
-            reason: '辨别大厅中隐藏的压板陷阱与商队留下的记号',
-            suggestedActions: ['投掷察觉检定搜寻线索', '上前检查月相浮雕大门'],
-          },
-        },
-        outcomes: {
-          crit_success: {
-            narrative:
-              '【大成功！】你的行动行云流水！不仅完美避开了所有隐患，还在石阶暗格中发现了商队队长留下的「星盘残片」与一袋金币，通往内殿的密门也随之悄然开启。',
-            xpDelta: 50,
-            goldDelta: 20,
-            addItems: ['星盘残片'],
-          },
-          success: {
-            narrative:
-              '检定成功！你稳妥地穿过星纹前庭，从残破的商队账本中确认：他们是被一名堕落的星象师引诱进遗迹深处，用来献祭重启古代星坛的。',
-            xpDelta: 30,
-          },
-          failure: {
-            narrative:
-              '检定未通过。一枚松动的地砖突然下陷，墙壁射出的奥术飞弹擦伤了你的手臂（HP -2），好在你及时滚入石柱后方，勉强抵达内殿入口。',
-            hpDelta: -2,
-            xpDelta: 15,
-          },
-          crit_failure: {
-            narrative:
-              '【大失败！】你撞响了警戒铜铃，刺耳的共鸣震得你气血翻涌，一道青铜戟锋擦过肩甲（HP -4）！你狼狈地冲进内殿石门，身后传来沉重的追击脚步声。',
-            hpDelta: -4,
-            xpDelta: 10,
-          },
-        },
-        nextPrompts: [
-          '潜入内殿廊柱后，观察堕落星象师的仪式',
-          '检查内殿壁画与星辰机关，寻找破解仪式的方法',
-          '正面闯入内殿，喝止星象师的献祭仪式',
-        ],
-      },
-      {
-        actTitle: '第二幕 · 沉星长廊',
-        location: '微光森林 · 沉星长廊',
-        branches: {
-          stealth: {
-            narrative:
-              '【第二幕 · 沉星长廊】长廊两侧悬浮着幽蓝的水晶灯，三名被法术迷惑的商队护卫正机械地守在祭坛通道前。你可以借着水晶光影的盲区绕到他们身后。',
-            checkLabel: '隐匿潜行检定 (敏捷)',
-            ability: 'DEX',
-            skill: 'stealth',
-            dc: 13,
-            reason: '在不伤害无辜护卫的前提下绕过封锁线',
-            suggestedActions: ['投掷隐匿检定潜过封锁线'],
-          },
-          social: {
-            narrative:
-              '【第二幕 · 沉星长廊】你发现守在通道前的商队护卫眼神涣散，却仍紧握着商队徽章。你决定呼唤他们的名字，试图打破星象师种下的惑控低语。',
-            checkLabel: '洞悉 / 游说检定 (魅力)',
-            ability: 'CHA',
-            skill: 'persuasion',
-            dc: 13,
-            reason: '唤醒被惑控的商队护卫，争取宝贵盟友',
-            suggestedActions: ['投掷游说检定唤醒护卫'],
-          },
-          arcana: {
-            narrative:
-              '【第二幕 · 沉星长廊】长廊尽头的石门被三枚旋转的星象棱镜锁死，棱镜投射出的光束正源源不断地向最深处的星坛输送魔力。',
-            checkLabel: '奥秘破解检定 (智力)',
-            ability: 'INT',
-            skill: 'arcana',
-            dc: 13,
-            reason: '偏转星象棱镜角度，切断魔力供应并开启石门',
-            suggestedActions: ['投掷奥秘检定偏转棱镜'],
-          },
-          combat: {
-            narrative:
-              '【第二幕 · 沉星长廊】一头由星尘与黑曜石拼合的守门猎犬从暗影中跃出，喉间发出低沉的雷鸣，挡住了你通往星坛核心的去路！',
-            checkLabel: '战斗突击检定 (力量)',
-            ability: 'STR',
-            skill: 'athletics',
-            dc: 14,
-            reason: '以迅猛攻势击碎星尘猎犬的核心晶石',
-            suggestedActions: ['投掷力量检定击碎猎犬'],
-          },
-          explore: {
-            narrative:
-              '【第二幕 · 沉星长廊】你沿着回廊推进，听到深处传来愈发急促的精灵语吟唱。地面震动，尘土簌簌落下——留给商队的时间不多了。',
-            checkLabel: '调查检定 (智力)',
-            ability: 'INT',
-            skill: 'investigation',
-            dc: 13,
-            reason: '找出直通星坛高台的密道，抢占有利地形',
-            suggestedActions: ['投掷调查检定寻找密道'],
-          },
-        },
-        outcomes: {
-          crit_success: {
-            narrative:
-              '【大成功！】你不仅完美化解了长廊危机，还解救了一名清醒过来的商队老兵！他感激地递给你一瓶珍藏的「精灵疗愈药剂」，并指出了星象师护盾的致命破绽。',
-            xpDelta: 60,
-            goldDelta: 15,
-            addItems: ['精灵疗愈药剂'],
-          },
-          success: {
-            narrative:
-              '检定成功！石门轰然洞开，璀璨却危险的星光扑面而来——你终于抵达了地底最深处的失落星坛！',
-            xpDelta: 40,
-          },
-          failure: {
-            narrative:
-              '检定失利。失控的星尘余波击中了你的护甲（HP -3），虽然过程惊险，但你还是咬牙冲进了星坛核心大厅。',
-            hpDelta: -3,
-            xpDelta: 20,
-          },
-          crit_failure: {
-            narrative:
-              '【大失败！】棱镜能量剧烈反噬，冲击波将你掀翻在地（HP -5）！你强撑着站起身，跌跌撞撞地踏入最终的星坛大厅。',
-            hpDelta: -5,
-            xpDelta: 15,
-          },
-        },
-        nextPrompts: [
-          '【终局】直面堕落星象师，全力击碎星坛魔力核心',
-          '【终局】以星象知识与言辞动摇星象师，瓦解仪式并救出商队',
-          '【终局】趁乱潜行至祭坛后方，偷袭夺取星核并护送商队撤离',
-        ],
-      },
-      {
-        actTitle: '第三幕 · 失落星坛（终局）',
-        location: '微光森林 · 失落星坛核心',
-        branches: {
-          stealth: {
-            narrative:
-              '【终局 · 失落星坛】巨大的星辰法阵正在半空旋转，堕落星象师高举权杖，被捆缚的商队成员就在法阵边缘。你屏住呼吸，准备借着光柱盲区贴近祭坛核心！',
-            checkLabel: '终局巧手 / 隐匿检定 (敏捷)',
-            ability: 'DEX',
-            skill: 'sleight_of_hand',
-            dc: 14,
-            reason: '在仪式完成前的最后一息拔出星核并割断商队绳索',
-            suggestedActions: ['投掷终局敏捷检定决定命运'],
-          },
-          social: {
-            narrative:
-              '【终局 · 失落星坛】你直视着堕落星象师疯狂而疲惫的双眼——他曾是星坛的守护者，只是被失落知识蒙蔽了心智。你高声质问他的誓言，试图在最后关头唤回他的理智。',
-            checkLabel: '终局游说检定 (魅力)',
-            ability: 'CHA',
-            skill: 'persuasion',
-            dc: 14,
-            reason: '击溃星象师的心防，令他主动中止献祭仪式',
-            suggestedActions: ['投掷终局魅力检定决定命运'],
-          },
-          arcana: {
-            narrative:
-              '【终局 · 失落星坛】狂暴的星辰魔力在穹顶汇聚！你迅速读懂了祭坛的能量流向，只需在三个关键星位同时注入反相引导，就能彻底逆转整个邪恶仪式。',
-            checkLabel: '终局奥秘检定 (智力)',
-            ability: 'INT',
-            skill: 'arcana',
-            dc: 14,
-            reason: '逆转星坛法阵，将失控魔力化为净化之光',
-            suggestedActions: ['投掷终局智力检定决定命运'],
-          },
-          combat: {
-            narrative:
-              '【终局 · 失落星坛】堕落星象师挥杖召出炽烈的星火屏障，狂笑着宣告星坛即将苏醒！你紧握武器，踏碎地面星纹，向他发起决胜一击！',
-            checkLabel: '终局决战检定 (力量)',
-            ability: 'STR',
-            skill: 'athletics',
-            dc: 14,
-            reason: '一举击碎星火屏障，击倒堕落星象师',
-            suggestedActions: ['投掷终局力量检定决定命运'],
-          },
-          explore: {
-            narrative:
-              '【终局 · 失落星坛】星坛穹顶开始崩落，碎石与星火齐飞。你必须抓住转瞬即逝的破绽，同时救下商队并阻止法阵失控！',
-            checkLabel: '终局察觉 / 决断检定 (感知)',
-            ability: 'WIS',
-            skill: 'perception',
-            dc: 14,
-            reason: '看穿法阵的唯一弱点并做出决定性行动',
-            suggestedActions: ['投掷终局感知检定决定命运'],
-          },
-        },
-        outcomes: {
-          crit_success: { narrative: '', xpDelta: 120, goldDelta: 50 },
-          success: { narrative: '', xpDelta: 90, goldDelta: 30 },
-          failure: { narrative: '', hpDelta: -3, xpDelta: 50 },
-          crit_failure: { narrative: '', hpDelta: -5, xpDelta: 35 },
-        },
-        nextPrompts: [],
-      },
-    ],
+    baseArea: '微光森林',
+    npcName: '受伤的商队学徒·托林',
+    npcLocation: '微光森林 · 倾覆马车旁',
+    npcDialogue:
+      '你在灌木丛后发现了一名瑟瑟发抖的年轻商队学徒托林，他手臂缠着渗血的布条。“别往正门直接闯！”他压低声音，“我们是被一个自称‘星语者’的灰袍法师骗进来的，他唤醒了青铜哨兵，把队长和货车都抓进了地底星坛……我偷藏了一枚他在外围掉落的星纹钥匙，但我不敢再下去了。”',
+    npcCheck: {
+      label: '医药 / 安抚检定 (感知)',
+      ability: 'WIS',
+      skill: 'medicine',
+      dc: 12,
+      reason: '为托林处理伤口并稳定情绪，换取完整情报与关键道具',
+    },
+    npcRewardItem: '青铜星纹钥匙',
+    clueLocation: '微光森林 · 苔藓石阶',
+    clueText:
+      '你蹲下身细察石阶上的拖拽痕迹与散落的青铜徽章。徽章背面刻着微小的精灵星象刻度，而地面潮湿的青苔中残留着淡蓝色奥术灰烬——说明地底的星坛法阵每隔一炷香就会脉冲一次，每次脉冲之间有短暂的魔力空窗期。',
+    clueItem: '精灵星象拓片',
+    forkLocation: '微光森林 · 星纹前庭',
+    forkIntro:
+      '穿过藤蔓垂落的石拱门，你步入宽阔的**星纹前庭**。大厅中央的石碑散发着微弱金光，左右两侧各有两条通往地底深处的岔路：\n• **左侧·密文书库**：门楣刻着上古星图，似乎隐藏着关闭星坛护盾的机关。\n• **右侧·青铜兵营**：阴影中传来金属巡逻声，若能潜行穿过或强行突破，可以直插内殿后方并夺取遗迹军械。',
+    puzzleLocation: '微光森林 · 密文书库',
+    puzzleIntro:
+      '密文书库内堆满千年石板，三座悬浮的星象仪正逆时针缓慢旋转。中央石台上刻着一行精灵铭文：“以月为引，逆星归位，方止虚妄之潮。”你需要调整星象仪的相位，切忌触动错误的诅咒刻痕。',
+    puzzleCheck: {
+      label: '奥秘 / 调查检定 (智力)',
+      ability: 'INT',
+      skill: 'arcana',
+      dc: 13,
+      reason: '校准三座星象仪相位，获取削弱星坛护盾的星核共振印记',
+    },
+    puzzleRewardItem: '星核共振印记',
+    stealthLocation: '微光森林 · 青铜兵营暗廊',
+    stealthIntro:
+      '青铜兵营内火盆早已熄灭，只有两具高大的青铜遗迹哨兵沿着中轴线机械巡逻。墙角的武器架上挂着一柄微光附魔短刃，而哨兵身后就是直通内殿的通风暗门。',
+    stealthCheck: {
+      label: '隐匿潜行检定 (敏捷)',
+      ability: 'DEX',
+      skill: 'stealth',
+      dc: 13,
+      reason: '借着廊柱阴影无声绕过青铜哨兵，顺走附魔短刃并潜入暗门',
+    },
+    stealthRewardItem: '星银附魔短刃',
+    combatWingLocation: '微光森林 · 青铜兵营中庭',
+    combatWingIntro:
+      '你选择正面硬闯青铜兵营！两具青铜哨兵眼眶骤然亮起猩红魔光，沉重的青铜长戟交错砸下，石屑纷飞！',
+    combatWingCheck: {
+      label: '力量突击检定 (运动)',
+      ability: 'STR',
+      skill: 'athletics',
+      dc: 13,
+      reason: '以迅猛攻势击碎哨兵关节，正面打通内殿通道',
+    },
+    combatWingRewardItem: '青铜哨兵核心',
+    innerSanctumLocation: '微光森林 · 沉星回廊',
+    innerSanctumIntro:
+      '越过前庭岔路，你抵达**沉星回廊**。三名神情呆滞的商队护卫被淡紫色的惑控丝线牵引着，挡在通往星坛的青铜门前。若直接开打可能会伤及无辜，但也可以尝试唤醒他们、切断魔力丝线或绕道高台。',
+    innerCheck: {
+      label: '游说 / 洞悉检定 (魅力)',
+      ability: 'CHA',
+      skill: 'persuasion',
+      dc: 13,
+      reason: '打破惑控低语唤醒商队护卫，避免内耗并获得他们的援助',
+    },
+    bossName: '堕落星象师·马洛斯',
+    bossMaxHp: 32,
+    bossAc: 13,
+    bossLocation: '微光森林 · 失落星坛核心',
+    bossIntro:
+      '青铜大门轰然开启！巨大的星辰穹顶下，**堕落星象师·马洛斯**高举星陨法杖立于祭坛中央，四周悬浮着三枚旋转的奥术护盾，被捆缚的商队队长就在法阵边缘。“又一只闯入星轨的蝼蚁？”他冷笑着扬起法杖，**首领战正式打响！**',
+    bossPhase2Text:
+      '马洛斯发出一声怒吼，法杖顶端的星核骤然裂开！狂暴的星辉笼罩祭坛，进入**第二阶段（星陨暴走）**——他开始咏唱毁灭星瀑，空气灼热逼人！',
+    bossAttackName: '星陨射线',
     endings: {
-      triumph: {
-        title: '结局一 · 星灵加护，光耀凯旋',
+      perfect: {
+        title: '完美结局 · 星灵加护，光耀凯旋',
         location: '微光森林 · 黎明林道',
         narrative:
-          '【完美结局 · 星灵加护】耀眼的星辉并未毁灭一切，反而在你的引导下化作温柔的银瀑倾泻而下。堕落星象师颓然跪地，商队全员安然获救！古老星坛的守护灵向你致敬，赐予你一枚散发恒久微光的「星坛守望徽章」。当黎明照亮微光森林，你的名字将随商队的歌谣传遍整片边境。',
-        xpDelta: 150,
-        goldDelta: 60,
-        addItems: ['星坛守望徽章'],
+          '马洛斯的星陨法杖应声碎裂，狂暴的魔力在你的引导下化作温柔银瀑。商队队长与全体成员安然获救，沉睡千年的星坛守护灵在晨光中向你致意，赐予你「星坛守望徽章」。你的传奇将随商队的马车传遍整片边境！',
+        item: '星坛守望徽章',
       },
-      bittersweet: {
-        title: '结局二 · 险境破阵，满载而归',
+      victory: {
+        title: '凯旋结局 · 破阵救人，满载而归',
         location: '微光森林 · 遗迹外缘',
         narrative:
-          '【普通结局 · 险境破阵】伴随着一声震耳欲聋的爆鸣，失落星坛的核心法阵彻底熄灭。堕落星象师趁乱遁入传送门，但你成功护送所有商队成员逃出了即将坍塌的遗迹。商队队长感激涕零，奉上丰厚报酬与古老星图，而星象师的去向也为未来埋下了新的伏笔。',
-        xpDelta: 100,
-        goldDelta: 40,
-        addItems: ['古老星图'],
+          '随着最后一击落下，失落星坛的献祭法阵彻底熄灭！马洛斯在传送光阵中狼狈逃遁，而你成功解救了全部商队成员并收缴了遗迹秘图。商队队长奉上丰厚金币酬谢，你的冒险声名远扬。',
+        item: '失落星坛秘图',
       },
-      narrowEscape: {
-        title: '结局三 · 封印崩裂，惊险生还',
+      mercyOrEscape: {
+        title: '和平 / 险胜结局 · 迷途知返',
         location: '微光森林 · 营火营地',
         narrative:
-          '【险胜结局 · 惊险生还】在最后关头法阵发生剧烈震荡，你拼尽全力拉起最后一名商队成员冲出坍塌的石阶（HP -3）。虽然遗迹已被碎石掩埋、没能缴获核心秘宝，但你保住了所有人的性命。夜风吹过营火，你凝视着林间残留的星尘——这场冒险只是传奇的序章。',
-        hpDelta: -3,
-        xpDelta: 70,
+          '你的言辞与意志最终击碎了马洛斯心中的执念，他颓然放下法杖主动终止了失控的法阵，带着悔意消失在森林深处。商队全员平安脱险，夜风吹过营火，这场扣人心弦的冒险终于画上句号。',
+        item: '星象师的忏悔录',
       },
     },
   },
-  {
+  'harbor-tavern': {
     id: 'harbor-tavern',
     matchKeyword: '灰锚港',
-    acts: [
-      {
-        actTitle: '第一幕 · 断桅密信',
-        location: '灰锚港 · 雾巷酒馆外',
-        branches: {
-          stealth: {
-            narrative:
-              '【第一幕 · 雾巷追踪】你拆开鸦羽火漆信，里面只有一句：“三号码头，黑帆货船，子夜交货。”窗外雨幕中，一名穿红斗篷的身影正鬼祟地盯着酒馆大门。',
-            checkLabel: '隐匿尾随检定 (敏捷)',
-            ability: 'DEX',
-            skill: 'stealth',
-            dc: 12,
-            reason: '借着港口浓雾反跟踪红斗篷，查明他们的接头点',
-            suggestedActions: ['投掷隐匿检定尾随红斗篷'],
-          },
-          social: {
-            narrative:
-              '【第一幕 · 酒馆套话】你把一枚银币滑到酒保面前，不动声色地打听刚才的半精灵信使与“红斗篷”。酒保擦拭酒杯的手微微一顿，眼神瞟向角落的独眼水手。',
-            checkLabel: '游说 / 打探检定 (魅力)',
-            ability: 'CHA',
-            skill: 'persuasion',
-            dc: 12,
-            reason: '撬开酒保的嘴，套出红斗篷商会的秘密据点',
-            suggestedActions: ['投掷游说检定套取情报'],
-          },
-          arcana: {
-            narrative:
-              '【第一幕 · 密信鉴定】你借着壁炉火光细看火漆与信纸，发现纸张边缘涂有隐形炼金墨水，遇热后浮现出一串码头仓库的暗语坐标。',
-            checkLabel: '调查检定 (智力)',
-            ability: 'INT',
-            skill: 'investigation',
-            dc: 12,
-            reason: '破译信纸上的炼金暗语与港口货船编号',
-            suggestedActions: ['投掷调查检定破译密信'],
-          },
-          combat: {
-            narrative:
-              '【第一幕 · 雨夜截击】你推门冲进雨幕，迎面撞上两名戴着红兜帽的武装打手！对方见信封在你手中，立刻抽出淬毒弯刀逼近。',
-            checkLabel: '力量压制检定 (运动)',
-            ability: 'STR',
-            skill: 'athletics',
-            dc: 13,
-            reason: '迅速制服一名打手，夺取他的码头通行令牌',
-            suggestedActions: ['投掷力量检定迎战打手'],
-          },
-          explore: {
-            narrative:
-              '【第一幕 · 雾港线索】雨声哗哗作响，你沿酒馆后巷追踪半精灵留下的泥泞脚印，一直通往迷雾缭绕的灰锚港三号码头。',
-            checkLabel: '察觉检定 (感知)',
-            ability: 'WIS',
-            skill: 'perception',
-            dc: 12,
-            reason: '在浓雾中分辨暗哨位置与隐藏的船只灯号',
-            suggestedActions: ['投掷察觉检定侦察码头'],
-          },
-        },
-        outcomes: {
-          crit_success: {
-            narrative:
-              '【大成功！】你完美掌握了先机，还顺手拿到了红斗篷内部使用的「黑鸦通行徽记」和一袋封口费金币，三号码头的布防一览无余！',
-            xpDelta: 50,
-            goldDelta: 25,
-            addItems: ['黑鸦通行徽记'],
-          },
-          success: {
-            narrative:
-              '检定成功！你查清了真相：红斗篷走私团伙正打算在子夜将一箱违禁海渊圣物偷偷运出灰锚港，并嫁祸给港务守卫。',
-            xpDelta: 30,
-          },
-          failure: {
-            narrative:
-              '检定失败。暗巷里飞来一枚警告飞镖划破了你的斗篷（HP -2），好在港口巡逻队的钟声惊退了伏击者，你趁机摸向三号码头。',
-            hpDelta: -2,
-            xpDelta: 15,
-          },
-          crit_failure: {
-            narrative:
-              '【大失败！】你一脚踩空滑倒在湿滑的石阶上，被暗哨抓了个正着，挨了一记闷棍（HP -4）才挣脱逃向码头！',
-            hpDelta: -4,
-            xpDelta: 10,
-          },
-        },
-        nextPrompts: [
-          '趁夜色潜上黑帆货船，窃取走私账本与圣物',
-          '假扮接头人登上甲板，与船长当面周旋',
-          '直接突袭码头货栈，打乱红斗篷的装船计划',
-        ],
-      },
-      {
-        actTitle: '第二幕 · 黑帆货船',
-        location: '灰锚港 · 三号码头黑帆船',
-        branches: {
-          stealth: {
-            narrative:
-              '【第二幕 · 黑帆甲板】海浪拍打船舷，你顺着锚链悄然翻上甲板。船长室的油灯还亮着，门锁是一把精巧的矮人铜锁。',
-            checkLabel: '巧手开锁检定 (敏捷)',
-            ability: 'DEX',
-            skill: 'sleight_of_hand',
-            dc: 13,
-            reason: '无声撬开船长室门锁，取得走私账本与海渊圣物',
-            suggestedActions: ['投掷敏捷检定撬开船长室'],
-          },
-          social: {
-            narrative:
-              '【第二幕 · 甲板周旋】你大摇大摆地走上跳板，面对手持火铳的独眼大副，谎称自己是红斗篷首领派来核验货箱的使者。',
-            checkLabel: '欺瞒检定 (魅力)',
-            ability: 'CHA',
-            skill: 'deception',
-            dc: 13,
-            reason: '骗过警惕的独眼大副，名正言顺进入底舱查看货物',
-            suggestedActions: ['投掷欺瞒检定糊弄大副'],
-          },
-          arcana: {
-            narrative:
-              '【第二幕 · 底舱秘匣】你潜入昏暗的底舱，发现那只铁木箱周围缠绕着潮汐符文锁，箱内传出类似鲸鸣的低沉震动。',
-            checkLabel: '奥秘解印检定 (智力)',
-            ability: 'INT',
-            skill: 'arcana',
-            dc: 13,
-            reason: '安全解除潮汐符文锁，避免触发报警水雾',
-            suggestedActions: ['投掷奥秘检定解开秘匣'],
-          },
-          combat: {
-            narrative:
-              '【第二幕 · 码头混战】你一脚踹翻火油桶点燃木箱制造混乱！甲板上的走私水手们哇哇大叫着举起弯刀冲下跳板。',
-            checkLabel: '力量突围检定 (运动)',
-            ability: 'STR',
-            skill: 'athletics',
-            dc: 14,
-            reason: '杀穿水手防线，直接夺取货箱并逼问幕后黑手',
-            suggestedActions: ['投掷力量检定杀穿防线'],
-          },
-          explore: {
-            narrative:
-              '【第二幕 · 船舱搜证】你借着货箱掩护穿过底舱，敏锐地注意到船长桌案下藏着一只刻有港督府纹章的密信匣。',
-            checkLabel: '调查检定 (智力)',
-            ability: 'INT',
-            skill: 'investigation',
-            dc: 13,
-            reason: '找出幕后真正主使的身份证据',
-            suggestedActions: ['投掷调查检定搜寻铁证'],
-          },
-        },
-        outcomes: {
-          crit_success: {
-            narrative:
-              '【大成功！】你不仅拿到了红斗篷与腐败港务官勾结的铁证「染血航运账本」，还顺手缴获了一枚「海妖护身符」！子夜钟声即将敲响，最终对决就在港务钟楼。',
-            xpDelta: 60,
-            goldDelta: 20,
-            addItems: ['染血航运账本', '海妖护身符'],
-          },
-          success: {
-            narrative:
-              '检定成功！你带着关键证据顺利脱身，远处港务钟楼的红灯亮起——红斗篷真正的首领正在那里等候最后的交接！',
-            xpDelta: 40,
-            addItems: ['染血航运账本'],
-          },
-          failure: {
-            narrative:
-              '检定未通过。一发流弹擦过你的肩膀（HP -3），你被迫跳入海中游向钟楼码头，虽浑身湿透，但仍咬牙赶往最终交接点。',
-            hpDelta: -3,
-            xpDelta: 20,
-          },
-          crit_failure: {
-            narrative:
-              '【大失败！】秘匣警报骤响，水手们一拥而上，你硬抗一刀（HP -5）才纵身跃下船舷，狼狈地爬上钟楼石阶。',
-            hpDelta: -5,
-            xpDelta: 15,
-          },
-        },
-        nextPrompts: [
-          '【终局】登上钟楼当众揭穿红斗篷首领，联合港务守卫将其缉拿',
-          '【终局】趁子夜钟响偷袭红斗篷首领，夺回海渊圣物',
-          '【终局】与红斗篷首领暗中谈判，迫使其放弃阴谋并交出重金',
-        ],
-      },
-      {
-        actTitle: '第三幕 · 子夜钟楼（终局）',
-        location: '灰锚港 · 港务钟楼顶层',
-        branches: {
-          stealth: {
-            narrative:
-              '【终局 · 子夜钟楼】暴雨倾盆，子夜第一声钟响震彻港口。红斗篷首领正站在钟楼边缘交接圣物，你贴着潮湿的石墙悄然逼近他的背后！',
-            checkLabel: '终局突袭检定 (敏捷)',
-            ability: 'DEX',
-            skill: 'stealth',
-            dc: 14,
-            reason: '趁钟声掩护一击夺下圣物并制伏首领',
-            suggestedActions: ['投掷终局敏捷检定决定命运'],
-          },
-          social: {
-            narrative:
-              '【终局 · 子夜钟楼】你高举账本踏入灯火之中，港务守卫闻讯赶来团团围住钟楼！红斗篷首领冷笑着试图颠倒黑白，全场目光聚焦在你身上。',
-            checkLabel: '终局游说 / 揭露检定 (魅力)',
-            ability: 'CHA',
-            skill: 'persuasion',
-            dc: 14,
-            reason: '以铁证与雄辩彻底击碎首领的狡辩，赢得全场支持',
-            suggestedActions: ['投掷终局魅力检定决定命运'],
-          },
-          arcana: {
-            narrative:
-              '【终局 · 子夜钟楼】红斗篷首领见势不妙，竟试图强行激活海渊圣物召唤海雾吞没港口！你必须立刻截断圣物的潮汐共鸣。',
-            checkLabel: '终局奥秘检定 (智力)',
-            ability: 'INT',
-            skill: 'arcana',
-            dc: 14,
-            reason: '平息失控的海渊圣物，挽救整座灰锚港',
-            suggestedActions: ['投掷终局智力检定决定命运'],
-          },
-          combat: {
-            narrative:
-              '【终局 · 子夜钟楼】红斗篷首领甩开斗篷，双持寒铁细剑在闪电中向你疾刺而来！雨点打在剑刃上溅起冰冷的火花。',
-            checkLabel: '终局决斗检定 (力量)',
-            ability: 'STR',
-            skill: 'athletics',
-            dc: 14,
-            reason: '在雨夜钟楼之巅击败红斗篷首领',
-            suggestedActions: ['投掷终局力量检定决定命运'],
-          },
-          explore: {
-            narrative:
-              '【终局 · 子夜钟楼】闪电劈亮港口，狂风吹得钟摆剧烈晃动。你敏锐地观察着首领的退路与守卫的包围圈，准备打出致胜一招。',
-            checkLabel: '终局洞悉 / 察觉检定 (感知)',
-            ability: 'WIS',
-            skill: 'insight',
-            dc: 14,
-            reason: '识破首领的佯攻与逃跑机关，将其一网打尽',
-            suggestedActions: ['投掷终局感知检定决定命运'],
-          },
-        },
-        outcomes: {
-          crit_success: { narrative: '', xpDelta: 120, goldDelta: 60 },
-          success: { narrative: '', xpDelta: 90, goldDelta: 35 },
-          failure: { narrative: '', hpDelta: -3, xpDelta: 50 },
-          crit_failure: { narrative: '', hpDelta: -5, xpDelta: 35 },
-        },
-        nextPrompts: [],
-      },
-    ],
+    baseArea: '灰锚港',
+    npcName: '断桅酒馆酒保·老鲍勃',
+    npcLocation: '灰锚港 · 断桅酒馆吧台',
+    npcDialogue:
+      '你不动声色地凑近吧台，把鸦羽火漆信的一角露给老鲍勃看。老鲍勃手里的抹布猛地一顿，压低嗓门：“刚才那半精灵是港务巡检官的线人！红斗篷的人这三天把三号码头围得水泄不通，听说子夜要在黑帆船‘海鸦号’上交接一只会唱歌的铁木箱……”',
+    npcCheck: {
+      label: '游说 / 套话检定 (魅力)',
+      ability: 'CHA',
+      skill: 'persuasion',
+      dc: 12,
+      reason: '打消老鲍勃的顾虑，让他交出通往码头的暗巷钥匙与暗语',
+    },
+    npcRewardItem: '码头暗巷铁钥',
+    clueLocation: '灰锚港 · 断桅酒馆角落',
+    clueText:
+      '你借着壁炉火光烘烤鸦羽密信，信纸背面竟缓缓浮现出炼金隐形墨水写就的字迹：“红斗篷首领右腕有银锚刺青；子夜三声钟响前，底舱潮汐锁唯有反向旋转三格方能开启。”',
+    clueItem: '炼金密信原件',
+    forkLocation: '灰锚港 · 迷雾三号码头',
+    forkIntro:
+      '穿过暴雨冲刷的石板暗巷，你抵达浓雾弥漫的**三号码头**。黑色风帆的「海鸦号」正停泊在泊位旁，跳板上有打手把守。前方有两条切入路线：\n• **左侧·港务货栈（调查解谜）**：堆满报关账本与封箱，能查清红斗篷背后的保护伞并破坏报警灯。\n• **右侧·船舷锚链（潜行/强攻）**：直接攀爬锚链潜入船长室，或点燃火油桶制造混乱正面夺船。',
+    puzzleLocation: '灰锚港 · 港务货栈账房',
+    puzzleIntro:
+      '货栈账房内点着昏黄的鲸油灯，桌上锁着一本厚重的铜扣航运账本，墙边连着通向钟楼的信号铃索。若能无声破译账本并剪断警铃，红斗篷的增援就会彻底失明。',
+    puzzleCheck: {
+      label: '调查 / 巧手检定 (智力)',
+      ability: 'INT',
+      skill: 'investigation',
+      dc: 13,
+      reason: '破译加密航运账本并无声解除信号警铃',
+    },
+    puzzleRewardItem: '加密航运铁证',
+    stealthLocation: '灰锚港 · 海鸦号船长室',
+    stealthIntro:
+      '海浪拍击船体掩盖了你的脚步声，你顺着湿滑的锚链翻上甲板，贴着舱壁摸到船长室外。里面空无一人，但桌上放着一把泛着幽蓝寒光的船长火铳与底舱钥匙。',
+    stealthCheck: {
+      label: '隐匿 / 巧手检定 (敏捷)',
+      ability: 'DEX',
+      skill: 'stealth',
+      dc: 13,
+      reason: '避开甲板巡哨，无声撬锁夺取底舱钥匙与海员佩刃',
+    },
+    stealthRewardItem: '潮汐附魔短弯刀',
+    combatWingLocation: '灰锚港 · 海鸦号甲板',
+    combatWingIntro:
+      '你踢翻甲板火油桶，烈焰瞬间照亮雨夜！四名红斗篷走私打手怒吼着挥舞弯刀朝你围攻而来！',
+    combatWingCheck: {
+      label: '力量突围检定 (运动)',
+      ability: 'STR',
+      skill: 'athletics',
+      dc: 13,
+      reason: '在湿滑甲板上击退走私打手，强行控制底舱入口',
+    },
+    combatWingRewardItem: '红斗篷首领令牌',
+    innerSanctumLocation: '灰锚港 · 海鸦号底舱',
+    innerSanctumIntro:
+      '潜入摇晃的**海鸦号底舱**，那只传闻中的铁木秘匣正发出鲸鸣般的低沉共鸣！一名被绑在桅杆上的港务巡检官正焦急地朝你眨眼，而头顶传来急促的脚步声——红斗篷首领正带人赶往港务钟楼！',
+    innerCheck: {
+      label: '巧手 / 奥秘检定 (敏捷)',
+      ability: 'DEX',
+      skill: 'sleight_of_hand',
+      dc: 13,
+      reason: '迅速解救巡检官并稳定铁木秘匣中的海渊圣物',
+    },
+    bossName: '红斗篷首领·维克多',
+    bossMaxHp: 32,
+    bossAc: 14,
+    bossLocation: '灰锚港 · 港务钟楼顶层',
+    bossIntro:
+      '子夜钟声即将敲响，你在暴雨中登上**港务钟楼顶层**！**红斗篷首领·维克多**甩开猩红大氅，右腕银锚刺青在闪电下格外刺眼，双持寒铁细剑挡在海渊圣物前：“坏我大计者，今夜葬身海底！”**首领战爆发！**',
+    bossPhase2Text:
+      '维克多咬牙捏碎腰间的海雾烟弹，整座钟楼瞬间被冰冷海雾吞没！进入**第二阶段（雾夜暗杀）**，他的剑影在闪电间忽隐忽现！',
+    bossAttackName: '寒铁连刺',
     endings: {
-      triumph: {
-        title: '结局一 · 真相大白，港督嘉奖',
+      perfect: {
+        title: '完美结局 · 真相大白，港督嘉奖',
         location: '灰锚港 · 黎明港务广场',
         narrative:
-          '【完美结局 · 灰锚港英雄】随着最后一声子夜钟鸣落下，红斗篷首领束手就擒，海渊圣物完好无损地回到港口圣殿。次日清晨，港督亲自授予你「灰锚荣誉徽章」与丰厚赏金，断桅酒馆里从此流传着你一夜间肃清黑帆阴谋的传奇。',
-        xpDelta: 150,
-        goldDelta: 80,
-        addItems: ['灰锚荣誉徽章'],
+          '子夜钟鸣落下，维克多被你当场制伏，铁证与海渊圣物悉数归位！次日清晨，港督当众授予你「灰锚荣誉徽章」与重金悬赏，断桅酒馆从此为你永久免单。',
+        item: '灰锚荣誉徽章',
       },
-      bittersweet: {
-        title: '结局二 · 阴谋瓦解，雾夜余波',
+      victory: {
+        title: '凯旋结局 · 肃清黑帆，雾夜凯归',
         location: '灰锚港 · 断桅酒馆',
         narrative:
-          '【普通结局 · 阴谋瓦解】你成功截下了海渊圣物并迫使走私团伙仓皇撤离，虽然红斗篷首领借着浓雾跳海逃遁，但灰锚港的危机已然解除。半精灵信使在天亮前再次出现，为你留下了一袋金币与一枚神秘的鸦羽戒指。',
-        xpDelta: 100,
-        goldDelta: 45,
-        addItems: ['鸦羽银戒'],
+          '你击溃了维克多并夺回海渊圣物，红斗篷走私网一夜瓦解。虽然首领趁乱跳海遁逃，但半精灵线人奉上了丰厚酬金与鸦羽银戒，灰锚港重归安宁。',
+        item: '鸦羽银戒',
       },
-      narrowEscape: {
-        title: '结局三 · 雨夜脱身，悬念未了',
-        location: '灰锚港 · 礁石海岸',
+      mercyOrEscape: {
+        title: '智取结局 · 迫降止战',
+        location: '灰锚港 · 钟楼回廊',
         narrative:
-          '【险胜结局 · 雨夜脱身】钟楼混战中你受了轻伤（HP -3），虽然没能当场擒住首领，但你毁掉了走私船的航行法阵，令红斗篷的计划彻底破产。海风吹散雨云，你知道，下次重逢时你将占尽上风。',
-        hpDelta: -3,
-        xpDelta: 70,
+          '你在港务守卫的包围圈中以铁证彻底击溃了维克多的心理防线，迫使他弃剑投降、交出所有走私赃款。一场血战在你的谋略下兵不血刃地化解！',
+        item: '港务特许通行证',
       },
     },
   },
-  {
+  'frost-monastery': {
     id: 'frost-monastery',
     matchKeyword: '霜脊修道院',
-    acts: [
-      {
-        actTitle: '第一幕 · 寒霜回廊',
-        location: '霜脊修道院 · 寒霜回廊',
-        branches: {
-          stealth: {
-            narrative:
-              '【第一幕 · 寒霜回廊】你推开虚掩的橡木门，沿雪地脚印步入寂静的回廊。冰柱垂落如刃，前方礼拜堂内似乎有苍白的雾影在缓缓游荡。',
-            checkLabel: '隐匿检定 (敏捷)',
-            ability: 'DEX',
-            skill: 'stealth',
-            dc: 12,
-            reason: '踩着积雪悄然穿过回廊，不惊动游荡的霜灵',
-            suggestedActions: ['投掷隐匿检定绕过霜灵'],
-          },
-          social: {
-            narrative:
-              '【第一幕 · 寒霜回廊】你对着回廊深处高诵平和祝词，一名躲在忏悔室里的年轻见习修士颤抖着推开门，满脸冻伤，低声说院长三天前独自去了地下藏书室。',
-            checkLabel: '安抚 / 洞悉检定 (感知)',
-            ability: 'WIS',
-            skill: 'insight',
-            dc: 12,
-            reason: '安抚惊魂未定的修士，了解修道院异变的起因',
-            suggestedActions: ['投掷感知检定安抚修士'],
-          },
-          arcana: {
-            narrative:
-              '【第一幕 · 寒霜回廊】你触碰结霜的石墙，察觉到这并非自然严寒，而是一股源自地底封印松动的死灵寒潮，钟楼的鸣响正是在强行压制它。',
-            checkLabel: '宗教 / 奥秘检定 (智力)',
-            ability: 'INT',
-            skill: 'religion',
-            dc: 12,
-            reason: '辨识冰霜诅咒的根源与修道院的古老圣印',
-            suggestedActions: ['投掷宗教检定解析诅咒'],
-          },
-          combat: {
-            narrative:
-              '【第一幕 · 寒霜回廊】两具被寒冰包裹的武装骷髅从壁龛中苏醒，挥舞着冻裂的长矛向你刺来！',
-            checkLabel: '力量迎击检定 (运动)',
-            ability: 'STR',
-            skill: 'athletics',
-            dc: 13,
-            reason: '击碎冰霜骷髅的骨甲，打通前往藏书室的楼梯',
-            suggestedActions: ['投掷力量检定击碎骷髅'],
-          },
-          explore: {
-            narrative:
-              '【第一幕 · 寒霜回廊】你顺着雪地脚印来到通往地下藏书室的螺旋石阶，扶手上残留着焦黑的圣火痕迹与一枚银质圣徽。',
-            checkLabel: '察觉检定 (感知)',
-            ability: 'WIS',
-            skill: 'perception',
-            dc: 12,
-            reason: '确认下方藏书室的动静与安全落脚点',
-            suggestedActions: ['投掷察觉检定探查石阶'],
-          },
-        },
-        outcomes: {
-          crit_success: {
-            narrative:
-              '【大成功！】你在壁龛中寻获了修道院失落的「圣火提灯」，温暖的金色光晕驱散了刺骨寒意，地下藏书室的大门为你敞开！',
-            xpDelta: 50,
-            goldDelta: 15,
-            addItems: ['圣火提灯'],
-          },
-          success: {
-            narrative:
-              '检定成功！你安全抵达地下藏书室入口，听见里面传来低沉的诵经声与寒冰开裂的脆响。',
-            xpDelta: 30,
-          },
-          failure: {
-            narrative:
-              '检定未通过。刺骨的寒潮刮过回廊，冻伤了你的手指（HP -2），你裹紧披风咬牙走下螺旋石阶。',
-            hpDelta: -2,
-            xpDelta: 15,
-          },
-          crit_failure: {
-            narrative:
-              '【大失败！】一根冰棱从穹顶骤然坠落砸中你的护肩（HP -4）！剧痛令你倒吸一口冷气，强撑着跌进地下藏书室。',
-            hpDelta: -4,
-            xpDelta: 10,
-          },
-        },
-        nextPrompts: [
-          '翻阅地下藏书室的古老手稿，寻找重铸钟楼封印的仪式',
-          '与守在典籍前的幽魂院长对话，了解修道院的真相',
-          '击碎侵蚀书架的寒冰结晶，夺回封印圣物',
-        ],
-      },
-      {
-        actTitle: '第二幕 · 地下藏书室',
-        location: '霜脊修道院 · 地下藏书室',
-        branches: {
-          stealth: {
-            narrative:
-              '【第二幕 · 地下藏书室】幽蓝的冰晶覆盖了半排书架，一名悬浮的寒霜怨灵正在祭台上方徘徊，院长留下的《镇钟圣典》就在它身下的石案上。',
-            checkLabel: '隐匿潜取检定 (敏捷)',
-            ability: 'DEX',
-            skill: 'stealth',
-            dc: 13,
-            reason: '避开寒霜怨灵的感知，取走《镇钟圣典》',
-            suggestedActions: ['投掷敏捷检定取走圣典'],
-          },
-          social: {
-            narrative:
-              '【第二幕 · 地下藏书室】那道幽影竟是已故老院长的残魂！他仍在痛苦地维持着即将破碎的结界。你轻声表明来意，愿助他完成最后的守护。',
-            checkLabel: '游说 / 共鸣检定 (魅力)',
-            ability: 'CHA',
-            skill: 'persuasion',
-            dc: 13,
-            reason: '赢得老院长残魂的信任，获赠钟楼核心秘钥',
-            suggestedActions: ['投掷魅力检定沟通院长残魂'],
-          },
-          arcana: {
-            narrative:
-              '【第二幕 · 地下藏书室】你迅速翻开残破的《镇钟圣典》，上面记载着三百年前封印凛冬恶魔的圣咏乐谱，但有几处关键符文已被冰霜腐蚀。',
-            checkLabel: '奥秘 / 历史检定 (智力)',
-            ability: 'INT',
-            skill: 'history',
-            dc: 13,
-            reason: '补全残缺的圣咏符文，掌握彻底净化古钟的方法',
-            suggestedActions: ['投掷智力检定补全圣典'],
-          },
-          combat: {
-            narrative:
-              '【第二幕 · 地下藏书室】冰晶轰然炸裂，一头由霜雪凝聚的冰魔仆从咆哮着扑向石案，企图彻底毁掉《镇钟圣典》！',
-            checkLabel: '力量斩击检定 (运动)',
-            ability: 'STR',
-            skill: 'athletics',
-            dc: 14,
-            reason: '正面击溃冰魔仆从，保住《镇钟圣典》',
-            suggestedActions: ['投掷力量检定保护圣典'],
-          },
-          explore: {
-            narrative:
-              '【第二幕 · 地下藏书室】寒风从通风井倒灌而入，钟楼顶层传来一声比先前更沉重、更悲怆的钟鸣——封印即将彻底崩溃！',
-            checkLabel: '求生 / 察觉检定 (感知)',
-            ability: 'WIS',
-            skill: 'survival',
-            dc: 13,
-            reason: '在暴雪封堵前找到直通钟楼顶层的秘梯',
-            suggestedActions: ['投掷感知检定寻找秘梯'],
-          },
-        },
-        outcomes: {
-          crit_success: {
-            narrative:
-              '【大成功！】老院长的残魂欣慰地颔首，将完整的「《镇钟圣典》」与「圣银钟锤」托付给你！金光为你驱散了所有疲惫，你疾步登上钟楼之巅。',
-            xpDelta: 60,
-            goldDelta: 20,
-            addItems: ['镇钟圣典', '圣银钟锤'],
-          },
-          success: {
-            narrative:
-              '检定成功！你拿到了《镇钟圣典》，明白了无风自鸣的真相——只要在钟楼之巅重敲圣钟并注入净化之力，就能永绝后患！',
-            xpDelta: 40,
-            addItems: ['镇钟圣典'],
-          },
-          failure: {
-            narrative:
-              '检定失利。寒冰冲击划伤了你的脸颊（HP -3），但你死死护住圣典残页，顶着狂风攀上钟楼阶梯。',
-            hpDelta: -3,
-            xpDelta: 20,
-          },
-          crit_failure: {
-            narrative:
-              '【大失败！】暴走的寒气将你震退撞上书架（HP -5），你强忍剧痛抓起圣典，向钟楼顶层做最后冲刺！',
-            hpDelta: -5,
-            xpDelta: 15,
-          },
-        },
-        nextPrompts: [
-          '【终局】攀上钟楼顶层，诵念圣典并敲响净化古钟',
-          '【终局】正面迎战破冰而出的凛冬魔影，强行重铸封印',
-          '【终局】以迅捷身法绕开魔影，将圣火注入钟心核心',
-        ],
-      },
-      {
-        actTitle: '第三幕 · 钟楼之巅（终局）',
-        location: '霜脊修道院 · 钟楼之巅',
-        branches: {
-          stealth: {
-            narrative:
-              '【终局 · 钟楼之巅】暴雪狂舞，巨大的青铜古钟已被黑冰缠绕，一道凛冬魔影盘踞在钟架之上。你准备借着飞雪跃上横梁，直取钟心！',
-            checkLabel: '终局特技检定 (敏捷)',
-            ability: 'DEX',
-            skill: 'acrobatics',
-            dc: 14,
-            reason: '在结冰的钟楼横梁上腾跃，将圣火精准嵌入钟心',
-            suggestedActions: ['投掷终局敏捷检定决定命运'],
-          },
-          social: {
-            narrative:
-              '【终局 · 钟楼之巅】你展开《镇钟圣典》，迎着呼啸的暴雪高声吟唱古老的净化圣咏，声音竟压过了魔影的嘶吼！',
-            checkLabel: '终局表演 / 圣咏检定 (魅力)',
-            ability: 'CHA',
-            skill: 'performance',
-            dc: 14,
-            reason: '以坚定宏亮的圣咏唤醒古钟沉睡的神圣共鸣',
-            suggestedActions: ['投掷终局魅力检定决定命运'],
-          },
-          arcana: {
-            narrative:
-              '【终局 · 钟楼之巅】黑冰裂纹正疯狂蔓延，你迅速按《镇钟圣典》的星纹排列激活钟身上的四枚圣印，企图一次性重构永恒封印！',
-            checkLabel: '终局宗教 / 奥秘检定 (智力)',
-            ability: 'INT',
-            skill: 'religion',
-            dc: 14,
-            reason: '重构古钟的四重圣印，彻底镇压凛冬魔影',
-            suggestedActions: ['投掷终局智力检定决定命运'],
-          },
-          combat: {
-            narrative:
-              '【终局 · 钟楼之巅】凛冬魔影化作冰霜巨镰向你劈落！你迎风而立，凝聚全身力气向缠绕古钟的黑冰核心挥出决胜一击！',
-            checkLabel: '终局力量检定 (运动)',
-            ability: 'STR',
-            skill: 'athletics',
-            dc: 14,
-            reason: '一举击碎黑冰核心并敲响震天古钟',
-            suggestedActions: ['投掷终局力量检定决定命运'],
-          },
-          explore: {
-            narrative:
-              '【终局 · 钟楼之巅】风雪几乎令人睁不开眼，你凭着钢铁般的意志稳住心神，寻找魔影与古钟连接的最薄弱节点！',
-            checkLabel: '终局感知检定 (求生)',
-            ability: 'WIS',
-            skill: 'survival',
-            dc: 14,
-            reason: '顶住极寒风暴，精准切断凛冬魔影的能量锚点',
-            suggestedActions: ['投掷终局感知检定决定命运'],
-          },
-        },
-        outcomes: {
-          crit_success: { narrative: '', xpDelta: 120, goldDelta: 50 },
-          success: { narrative: '', xpDelta: 90, goldDelta: 30 },
-          failure: { narrative: '', hpDelta: -3, xpDelta: 50 },
-          crit_failure: { narrative: '', hpDelta: -5, xpDelta: 35 },
-        },
-        nextPrompts: [],
-      },
-    ],
+    baseArea: '霜脊修道院',
+    npcName: '幸存的见习修士·卢卡斯',
+    npcLocation: '霜脊修道院 · 礼拜堂忏悔室',
+    npcDialogue:
+      '你在结满冰霜的忏悔室里找到了浑身发抖的见习修士卢卡斯。“千万别靠近钟楼底层的黑冰！”他紧握圣徽，“三日前地底封印裂开，老院长带着《镇钟圣典》独自去了地下藏书室，从那以后每逢整点古钟就会无风自鸣，好像在拼命压制什么东西……”',
+    npcCheck: {
+      label: '安抚 / 洞悉检定 (感知)',
+      ability: 'WIS',
+      skill: 'insight',
+      dc: 12,
+      reason: '安抚卢卡斯并询问修道院密道与圣火火种的下落',
+    },
+    npcRewardItem: '修道院圣火火种',
+    clueLocation: '霜脊修道院 · 冰封庭院',
+    clueText:
+      '你沿着雪地里唯一一串新鲜脚印检查，发现脚印旁滴落着尚未完全冻结的金色圣油，每隔五步还画着一枚驱魔圣印——这是老院长特意留给后来者的引路标记，指向地下藏书室与钟楼侧门。',
+    clueItem: '院长的驱魔圣油',
+    forkLocation: '霜脊修道院 · 寒霜回廊',
+    forkIntro:
+      '推开沉重的内院木门，刺骨寒潮扑面而来。**寒霜回廊**尽头分为两条通往地底与钟楼的路径：\n• **左侧·地下藏书室（解谜寻典）**：藏着记载净化古钟仪式的《镇钟圣典》，但被寒冰符文封锁。\n• **右侧·钟楼守望廊（潜行/强攻）**：游荡着被寒潮唤醒的冰霜骷髅，穿过此处可直取圣银武器库。',
+    puzzleLocation: '霜脊修道院 · 地下藏书室',
+    puzzleIntro:
+      '地下藏书室内书架覆满幽蓝冰晶，中央石案上静静躺着泛着微光的《镇钟圣典》，四周四座圣徒雕像手持冰冷烛台，似乎必须按正确顺序点燃圣火方能解开护书结界。',
+    puzzleCheck: {
+      label: '宗教 / 奥秘检定 (智力)',
+      ability: 'INT',
+      skill: 'religion',
+      dc: 13,
+      reason: '按古老礼仪顺序点燃圣徒烛台，安全取出《镇钟圣典》',
+    },
+    puzzleRewardItem: '镇钟圣典',
+    stealthLocation: '霜脊修道院 · 圣银武器库暗道',
+    stealthIntro:
+      '两具身披霜甲的武装骷髅在回廊中来回巡弋，而侧室圣银武器架上正供奉着一柄刻有驱邪铭文的圣银钟锤。',
+    stealthCheck: {
+      label: '隐匿潜行检定 (敏捷)',
+      ability: 'DEX',
+      skill: 'stealth',
+      dc: 13,
+      reason: '踩着无声雪径绕过冰霜骷髅，取走圣银钟锤',
+    },
+    stealthRewardItem: '圣银钟锤',
+    combatWingLocation: '霜脊修道院 · 冰封守望廊',
+    combatWingIntro:
+      '你正面踏碎冰面迎战冰霜骷髅！冻裂的长矛裹挟着白雾刺来，寒气几乎要将你的呼吸冻结！',
+    combatWingCheck: {
+      label: '力量斩击检定 (运动)',
+      ability: 'STR',
+      skill: 'athletics',
+      dc: 13,
+      reason: '击碎冰霜骷髅的寒冰骨甲，夺回圣银武器',
+    },
+    combatWingRewardItem: '圣火祝圣战锤',
+    innerSanctumLocation: '霜脊修道院 · 钟楼中层平台',
+    innerSanctumIntro:
+      '登上螺旋石阶来到**钟楼中层**，老院长的金色残魂正苦苦支撑着一道布满裂纹的光幕。“旅人……顶层的古钟已被凛冬魔影缠绕，唯有击碎黑冰核心或诵念圣咏，方能令钟声重归安宁……”',
+    innerCheck: {
+      label: '宗教 / 游说检定 (感知)',
+      ability: 'WIS',
+      skill: 'perception',
+      dc: 13,
+      reason: '承接老院长残魂的祝福，洞悉凛冬魔影的寒冰弱点',
+    },
+    bossName: '凛冬魔影·弗罗斯特',
+    bossMaxHp: 34,
+    bossAc: 13,
+    bossLocation: '霜脊修道院 · 钟楼之巅',
+    bossIntro:
+      '推开顶层风雪呼啸的木门，巨大的青铜古钟已被黑冰死死缠绕！一道由暴雪与怨念凝聚的**凛冬魔影·弗罗斯特**挥舞冰霜巨镰从钟架扑落，整座山巅都在震颤！**首领战爆发！**',
+    bossPhase2Text:
+      '凛冬魔影发出撕裂风雪的尖啸，黑冰爆裂化作漫天冰刃风暴！进入**第二阶段（极寒暴风）**，古钟发出一声悲鸣般的共鸣！',
+    bossAttackName: '冰霜巨镰',
     endings: {
-      triumph: {
-        title: '结局一 · 钟声重归安宁，圣光净土',
+      perfect: {
+        title: '完美结局 · 钟声重归安宁，圣光净土',
         location: '霜脊修道院 · 晴空山门',
         narrative:
-          '【完美结局 · 圣光净土】一声清越悠扬的钟鸣响彻霜脊群山！金色声浪瞬间震碎所有黑冰，凛冬魔影在晨光中烟消云散。暴雪停歇，获救的修士们热泪盈眶地向你致谢，并赠予你代代相传的「霜脊圣钟徽记」。',
-        xpDelta: 150,
-        goldDelta: 60,
-        addItems: ['霜脊圣钟徽记'],
+          '清越悠扬的圣钟声响彻霜脊群山！金色声浪击碎所有黑冰，凛冬魔影在晨曦中彻底消散。暴雪停歇，获救的修士们含泪向你致敬，并奉上代代相传的「霜脊圣钟徽记」。',
+        item: '霜脊圣钟徽记',
       },
-      bittersweet: {
-        title: '结局二 · 重铸古钟，带走秘典',
+      victory: {
+        title: '凯旋结局 · 重铸封印，带走秘典',
         location: '霜脊山道 · 暮雪石桥',
         narrative:
-          '【普通结局 · 重铸古钟】古钟发出一声沉浑的震响，凛冬魔影被重新压回地底深渊。修道院恢复了宁静，但古钟也裂开了一道细纹。你带着《镇钟圣典》踏上归途，山风中回荡着平和的余音。',
-        xpDelta: 100,
-        goldDelta: 35,
-        addItems: ['霜脊古籍抄本'],
+          '在你的奋战下，凛冬魔影被重新镇压回古钟深处的封印之中。修道院恢复了宁静，你带着古老秘典与丰厚谢礼踏上归途，山风中回荡着平和的余音。',
+        item: '霜脊圣典抄本',
       },
-      narrowEscape: {
-        title: '结局三 · 暴雪撤离，余音回荡',
-        location: '霜脊山脚 · 避风木屋',
+      mercyOrEscape: {
+        title: '净化结局 · 圣咏镇魔',
+        location: '霜脊修道院 · 暖火礼拜堂',
         narrative:
-          '【险胜结局 · 暴雪撤离】在剧烈的寒潮冲击下你受了冻伤（HP -3），虽然未能彻底净化古钟，但你成功护送幸存的见习修士撤离了修道院并拖延了诅咒扩散。壁炉暖火旁，你知道必须集结更强的力量再次登顶。',
-        hpDelta: -3,
-        xpDelta: 70,
+          '你在狂风中诵念古老圣咏唤醒了古钟的神圣共鸣，以纯粹的信念而非杀戮净化了魔影的执念。壁炉重新燃起暖火，你的事迹被刻上了修道院的石碑。',
+        item: '圣钟净化徽章',
       },
     },
   },
-];
+};
 
-function selectScript(scenario: string): ScenarioScript {
-  const matched = SCRIPTS.find((s) => scenario.includes(s.matchKeyword));
-  return matched ?? SCRIPTS[0];
+function detectScenario(scenarioText: string): ScenarioConfig {
+  for (const cfg of Object.values(SCENARIO_CONFIGS)) {
+    if (scenarioText.includes(cfg.matchKeyword)) return cfg;
+  }
+  return SCENARIO_CONFIGS['whispering-ruins'];
+}
+
+function deriveState(
+  cfg: ScenarioConfig,
+  location: string,
+  character: CharacterSheet,
+  history: CampaignMessage[]
+): AdventureState {
+  const dmTexts = history.filter((m) => m.role === 'dm').map((m) => m.content).join('\n');
+  const finished = dmTexts.includes('本场离线剧本冒险已完结');
+
+  const npcTalked = dmTexts.includes(cfg.npcName) || character.inventory.includes(cfg.npcRewardItem);
+  const cluesFound =
+    (character.inventory.includes(cfg.clueItem) ? 1 : 0) +
+    (character.inventory.includes(cfg.npcRewardItem) ? 1 : 0);
+
+  let route: AdventureState['route'] = 'none';
+  if (dmTexts.includes(cfg.puzzleLocation) || character.inventory.includes(cfg.puzzleRewardItem)) {
+    route = 'puzzle';
+  } else if (dmTexts.includes(cfg.stealthLocation) || character.inventory.includes(cfg.stealthRewardItem)) {
+    route = 'stealth';
+  } else if (dmTexts.includes(cfg.combatWingLocation) || character.inventory.includes(cfg.combatWingRewardItem)) {
+    route = 'combat';
+  }
+
+  let stage = 0;
+  if (dmTexts.includes('首领战') || location.includes(cfg.bossLocation)) {
+    stage = 5;
+  } else if (dmTexts.includes(cfg.innerSanctumLocation) || location.includes(cfg.innerSanctumLocation)) {
+    stage = 4;
+  } else if (route !== 'none') {
+    // Check if branch was already resolved
+    const branchDone =
+      character.inventory.includes(cfg.puzzleRewardItem) ||
+      character.inventory.includes(cfg.stealthRewardItem) ||
+      character.inventory.includes(cfg.combatWingRewardItem) ||
+      dmTexts.includes('通往更深处的道路已经敞开');
+    stage = branchDone ? 3 : 2;
+  } else if (dmTexts.includes(cfg.forkLocation) || location.includes(cfg.forkLocation)) {
+    stage = 1;
+  }
+
+  // Parse Boss HP from location string if present, e.g. "(Boss HP 20/32)"
+  let bossHp = cfg.bossMaxHp;
+  const hpMatch = location.match(/HP\s+(\d+)\/(\d+)/);
+  if (hpMatch) {
+    bossHp = parseInt(hpMatch[1], 10);
+  }
+
+  const bossShieldBroken =
+    dmTexts.includes('护盾彻底瓦解') ||
+    character.inventory.includes(cfg.puzzleRewardItem) ||
+    character.inventory.includes(cfg.npcRewardItem);
+  const bossPhase = bossHp <= Math.floor(cfg.bossMaxHp / 2) ? 2 : 1;
+  const rested = dmTexts.includes('短暂休整');
+
+  return {
+    scenarioId: cfg.id,
+    stage,
+    route,
+    cluesFound,
+    npcTalked,
+    rested,
+    bossHp,
+    bossMaxHp: cfg.bossMaxHp,
+    bossShieldBroken,
+    bossPhase,
+    finished,
+  };
+}
+
+function getPrimaryCombatAbility(character: CharacterSheet): { ability: AbilityKey; label: string } {
+  const cls = character.className;
+  if (cls.includes('法师')) return { ability: 'INT', label: '奥术法术攻击 (智力)' };
+  if (cls.includes('游荡') || cls.includes('游侠')) return { ability: 'DEX', label: '精准突袭攻击 (敏捷)' };
+  if (cls.includes('牧师')) return { ability: 'WIS', label: '神圣惩击攻击 (感知)' };
+  if (cls.includes('诗人')) return { ability: 'CHA', label: '魔音剑舞攻击 (魅力)' };
+  return { ability: 'STR', label: '近战武器攻击 (力量)' };
 }
 
 /**
- * Multi-act, multi-ending scripted D&D 5e DM engine for offline/zero-token play.
- * Tracks progression across 3 structured acts + 3 distinct endings per scenario.
+ * Rich multi-chapter, branching-route, multi-round tactical Boss D&D 5e offline DM engine.
+ * Supports free exploration, NPC dialogue, inventory potion use, short rests, route branching,
+ * and multi-round Boss fights so players experience a genuine 12-20+ turn RPG session.
  */
 export function generateDemoDMResponse(params: {
   character: CharacterSheet;
@@ -929,126 +467,530 @@ export function generateDemoDMResponse(params: {
   history: CampaignMessage[];
 }): DMResponsePayload {
   const { character, scenario = '', location, actionText, roll, history } = params;
-  const script = selectScript(scenario);
+  const cfg = detectScenario(scenario || location);
+  const st = deriveState(cfg, location, character, history);
+  const lower = actionText.toLowerCase();
 
-  // Count completed dice-resolved player turns to determine current Act (0, 1, 2, or >= 3 finished)
-  const resolvedChecks = history.filter(
-    (m) => m.role === 'player' && m.roll && typeof m.roll.dc === 'number'
-  ).length;
-
-  // If this turn already includes the roll, history already contains this player message (because TabletopApp appends before calling /api/dm)
-  const priorResolvedChecks = roll ? Math.max(0, resolvedChecks - 1) : resolvedChecks;
-  const actIndex = Math.min(script.acts.length - 1, priorResolvedChecks);
-  const currentAct = script.acts[actIndex];
-
-  // Already finished the 3-act scripted story
-  if (priorResolvedChecks >= script.acts.length) {
+  // 0. Already completed module
+  if (st.finished) {
     return {
-      narrative: `【离线剧本已完结】${character.name} 在「${scenario || script.acts[0].actTitle}」中的三幕冒险已圆满落幕！\n\n若你想继续开启完全自由、无限分支的后续剧情，请点击页面顶部的「切换真实 AI 模型」配置 DeepSeek / OpenAI / 通义千问等接口；或者返回冒险大厅创建新角色体验其他开局模组。`,
+      narrative: `本场离线剧本冒险已完结！${character.name} 已在「${cfg.baseArea}」写下属于自己的传奇。\n\n你可以点击页面顶部的「切换真实 AI 模型」接入 DeepSeek / OpenAI / 通义千问，用当前角色继续完全自由的无限跑团；或返回大厅开启另外两个未体验的模组。`,
       location,
       pendingCheck: null,
+      suggestedActions: ['点击顶部「切换真实 AI 模型」续写无限自由剧情'],
+    };
+  }
+
+  // 1. Universal Action: Use Healing Potion anytime!
+  if (/(药水|治疗|喝药|回血)/.test(lower) && !roll) {
+    const potionName = character.inventory.find((i) => i.includes('药水') || i.includes('药剂'));
+    if (potionName) {
+      const healAmount = Math.min(character.maxHp - character.hp, 8);
+      return {
+        narrative: `${character.name} 迅速拔开「${potionName}」的木塞一饮而尽！温暖的赤红灵液流遍四肢百骸，你的伤口以肉眼可见的速度愈合（回复 ${healAmount > 0 ? healAmount : 0} 点生命值）。`,
+        location,
+        pendingCheck: null,
+        stateUpdates: {
+          hpDelta: healAmount,
+          removeItems: [potionName],
+        },
+        suggestedActions:
+          st.stage === 5
+            ? [
+                `趁机向${cfg.bossName}发起猛攻`,
+                '观察首领破绽并准备反击',
+                '尝试以言辞或秘法瓦解首领战意',
+              ]
+            : ['继续推进当前探索', '检查随身线索与装备'],
+      };
+    }
+    return {
+      narrative: `${character.name} 翻找行囊，但里面已经没有剩余的治疗药水了。你需要更谨慎地规划接下来的行动，或在安全处尝试短暂休整。`,
+      location,
+      pendingCheck: null,
+      suggestedActions:
+        st.stage === 5
+          ? [`集中精力迎战${cfg.bossName}`, '寻找掩体伺机反击']
+          : ['寻找安全角落短暂休整', '继续向前探索'],
+    };
+  }
+
+  // 2. Universal Action: Short Rest outside Boss combat
+  if (/(休整|休息|喘口气|包扎)/.test(lower) && st.stage < 5 && !roll) {
+    if (st.rested) {
+      return {
+        narrative: `四周的危机正在逼近，你已经没有时间再次长休了。${character.name} 整了整护甲，决定立刻继续前行。`,
+        location,
+        pendingCheck: null,
+        suggestedActions: ['继续深入探索前方的区域', '留意四周隐藏的线索'],
+      };
+    }
+    const heal = Math.min(character.maxHp - character.hp, 4);
+    return {
+      narrative: `${character.name} 找了一处隐蔽的石柱阴影坐下短暂休整，擦拭兵刃并重新包扎擦伤（恢复 ${heal} 点生命值）。片刻后，远处的异响再次提醒你时间紧迫。`,
+      location,
+      pendingCheck: null,
+      stateUpdates: heal > 0 ? { hpDelta: heal } : null,
+      suggestedActions: ['整理装备，继续深入核心区域', '先侦察前方动静再行动'],
+    };
+  }
+
+  // =========================================================================
+  // STAGE 5: MULTI-ROUND TACTICAL BOSS FIGHT
+  // =========================================================================
+  if (st.stage === 5) {
+    const combatStat = getPrimaryCombatAbility(character);
+    const hasBonusWeapon =
+      character.inventory.includes(cfg.stealthRewardItem) ||
+      character.inventory.includes(cfg.combatWingRewardItem);
+    const hasShieldCounter =
+      character.inventory.includes(cfg.puzzleRewardItem) ||
+      character.inventory.includes(cfg.npcRewardItem);
+
+    // Resolving a Boss combat roll
+    if (roll) {
+      const isParley = roll.label.includes('游说') || roll.label.includes('动摇') || roll.label.includes('圣咏');
+      const isTactical = roll.label.includes('破绽') || roll.label.includes('解印') || roll.label.includes('奥秘');
+
+      // Peaceful / Ritual victory path on high success when boss is below 60% HP or Crit
+      if (isParley && (roll.outcome === 'crit_success' || (roll.outcome === 'success' && st.bossHp <= Math.ceil(st.bossMaxHp * 0.65)))) {
+        const end = cfg.endings.mercyOrEscape;
+        return {
+          narrative: `${end.narrative}\n\n—— 本场离线剧本冒险已完结（${end.title}）。点击顶部「切换真实 AI 模型」即可用当前角色继续无限自由的史诗续篇！`,
+          location: end.location,
+          pendingCheck: null,
+          stateUpdates: {
+            xpDelta: 140,
+            goldDelta: 50,
+            addItems: [end.item],
+            location: end.location,
+          },
+          suggestedActions: ['点击顶部「切换真实 AI 模型」续写无限自由剧情'],
+        };
+      }
+
+      // Compute damage to Boss
+      let dmgToBoss = 0;
+      let dmgToPlayer = 0;
+      let combatNarration = '';
+
+      if (roll.outcome === 'crit_success') {
+        dmgToBoss = (hasBonusWeapon ? 15 : 12) + Math.max(1, getAbilityModifier(character.abilities[combatStat.ability]));
+        combatNarration = `【大成功！致命一击！】${character.name} 抓住转瞬即逝的空档全力爆发，对 ${cfg.bossName} 造成高达 ${dmgToBoss} 点重创！对手踉跄后退，攻势彻底被打断！`;
+      } else if (roll.outcome === 'success') {
+        if (isTactical) {
+          dmgToBoss = 9 + (hasShieldCounter ? 4 : 0);
+          combatNarration = `检定成功！你精准击中能量节点，${cfg.bossName} 的护盾剧烈震荡并受到 ${dmgToBoss} 点反噬伤害（护盾彻底瓦解）！`;
+        } else {
+          dmgToBoss = (hasBonusWeapon ? 10 : 7) + Math.max(1, getAbilityModifier(character.abilities[combatStat.ability]));
+          dmgToPlayer = st.bossPhase === 2 ? 2 : 1;
+          combatNarration = `命中！${character.name} 稳健压制了 ${cfg.bossName}，造成 ${dmgToBoss} 点伤害！对方在反扑中以「${cfg.bossAttackName}」擦伤了你（HP -${dmgToPlayer}）。`;
+        }
+      } else if (roll.outcome === 'failure') {
+        dmgToBoss = isParley ? 0 : 2;
+        dmgToPlayer = st.bossPhase === 2 ? 4 : 3;
+        combatNarration = `检定失利！${cfg.bossName} 侧身避开了你的主要攻势（仅受 ${dmgToBoss} 点擦伤），顺势反手挥出凌厉的「${cfg.bossAttackName}」，击中你的侧腹（HP -${dmgToPlayer}）！`;
+      } else {
+        dmgToPlayer = st.bossPhase === 2 ? 5 : 4;
+        combatNarration = `【大失败！】你的招式露出破绽，${cfg.bossName} 抓住机会发动致命的「${cfg.bossAttackName}」，将你震退数步（HP -${dmgToPlayer}）！`;
+      }
+
+      const nextBossHp = Math.max(0, st.bossHp - dmgToBoss);
+
+      // Boss defeated!
+      if (nextBossHp <= 0) {
+        const isPerfect = character.hp - dmgToPlayer >= Math.ceil(character.maxHp * 0.5) && st.cluesFound > 0;
+        const end = isPerfect ? cfg.endings.perfect : cfg.endings.victory;
+        return {
+          narrative: `${combatNarration}\n\n随着这决定性的一击落下，**${cfg.bossName}** 彻底倒下！\n\n${end.narrative}\n\n—— 本场离线剧本冒险已完结（${end.title}）。点击顶部「切换真实 AI 模型」即可用当前角色继续无限自由的史诗续篇！`,
+          location: end.location,
+          pendingCheck: null,
+          stateUpdates: {
+            ...(dmgToPlayer > 0 ? { hpDelta: -dmgToPlayer } : {}),
+            xpDelta: isPerfect ? 180 : 130,
+            goldDelta: isPerfect ? 75 : 45,
+            addItems: [end.item],
+            location: end.location,
+          },
+          suggestedActions: ['点击顶部「切换真实 AI 模型」续写无限自由剧情'],
+        };
+      }
+
+      // Check Phase 2 transition
+      const enteringPhase2 = st.bossPhase === 1 && nextBossHp <= Math.floor(st.bossMaxHp / 2);
+      const nextLoc = `${cfg.bossLocation} (Boss HP ${nextBossHp}/${st.bossMaxHp})`;
+      const phaseNote = enteringPhase2 ? `\n\n${cfg.bossPhase2Text}` : '';
+
+      const hasPotion = character.inventory.some((i) => i.includes('药水') || i.includes('药剂'));
+      const actions = [
+        `继续以${combatStat.label.split(' ')[0]}猛攻 ${cfg.bossName}`,
+        '寻找法阵/环境破绽进行战术反击',
+        `趁对手受创，高声动摇 ${cfg.bossName} 的战意`,
+        ...(hasPotion && character.hp - dmgToPlayer <= Math.ceil(character.maxHp * 0.6)
+          ? ['立刻饮用背包里的治疗药水回复生命']
+          : []),
+      ];
+
+      return {
+        narrative: `${combatNarration}${phaseNote}\n\n当前战况：${cfg.bossName} 剩余生命 **${nextBossHp}/${st.bossMaxHp}**。请决定你的下一回合战术！`,
+        location: nextLoc,
+        pendingCheck: null,
+        stateUpdates: {
+          ...(dmgToPlayer > 0 ? { hpDelta: -dmgToPlayer } : {}),
+          xpDelta: 15,
+          location: nextLoc,
+        },
+        suggestedActions: actions,
+      };
+    }
+
+    // Player chooses next Boss combat turn action -> emit tactical check
+    if (/(动摇|说服|劝降|圣咏|交涉|谈判)/.test(lower)) {
+      const dc = st.bossHp <= Math.floor(st.bossMaxHp * 0.65) ? 13 : 16;
+      return {
+        narrative: `${character.name} 在交锋间隙高声喝止，试图用真相与信念击溃 ${cfg.bossName} 的心防！对方动作微微一滞，眼神闪过一丝动摇。`,
+        location,
+        pendingCheck: {
+          id: `boss-parley-${Date.now()}`,
+          label: '首领战 · 游说动摇检定 (魅力)',
+          ability: 'CHA',
+          skill: 'persuasion',
+          dc,
+          reason: `瓦解 ${cfg.bossName} 的战意（首领血量越低越容易成功）`,
+          mode: hasShieldCounter ? 'advantage' : 'normal',
+        },
+        suggestedActions: ['投掷魅力检定尝试不战而屈人之兵'],
+      };
+    }
+
+    if (/(破绽|法阵|环境|奥秘|观察|反击|护盾)/.test(lower)) {
+      return {
+        narrative: `${character.name} 冷静拉开距离，目光迅速扫过 ${cfg.bossName} 的护盾回路与四周环境，寻找一击破防的致命节点！`,
+        location,
+        pendingCheck: {
+          id: `boss-tactic-${Date.now()}`,
+          label: '首领战 · 破绽洞察 / 奥秘检定 (智力)',
+          ability: 'INT',
+          skill: 'arcana',
+          dc: hasShieldCounter ? 11 : 13,
+          reason: '破解首领护盾并造成大量反噬伤害',
+          mode: hasShieldCounter ? 'advantage' : 'normal',
+        },
+        suggestedActions: ['投掷检定瓦解首领护盾'],
+      };
+    }
+
+    // Default Boss Attack
+    return {
+      narrative: `${character.name} 抓住战机欺身上前，向 ${cfg.bossName} 发起正面攻势！${hasBonusWeapon ? '你手中的遗迹附魔武器泛起耀眼光芒，为你带来额外精准加成！' : ''}`,
+      location,
+      pendingCheck: {
+        id: `boss-atk-${Date.now()}`,
+        label: `首领战 · ${combatStat.label}`,
+        ability: combatStat.ability,
+        skill: combatStat.ability === 'STR' ? 'athletics' : combatStat.ability === 'DEX' ? 'acrobatics' : 'arcana',
+        dc: hasBonusWeapon ? cfg.bossAc - 1 : cfg.bossAc,
+        reason: `击穿 ${cfg.bossName} 的防御（AC ${cfg.bossAc}）造成伤害`,
+        mode: hasBonusWeapon ? 'advantage' : 'normal',
+      },
+      suggestedActions: ['投掷攻击检定对首领造成伤害'],
+    };
+  }
+
+  // =========================================================================
+  // STAGE 4: INNER SANCTUM -> LEAD INTO BOSS FIGHT
+  // =========================================================================
+  if (st.stage === 4) {
+    if (roll) {
+      const success = roll.outcome === 'crit_success' || roll.outcome === 'success';
+      const bonusMsg = success
+        ? `检定成功！你顺利化解了内殿守卫危机，并获得了针对 ${cfg.bossName} 的关键先手优势！`
+        : `检定未通过，你在混乱中擦伤了手臂（HP -2），但仍咬牙冲破了最后一道防线！`;
+
+      const bossLoc = `${cfg.bossLocation} (Boss HP ${cfg.bossMaxHp}/${cfg.bossMaxHp})`;
+      return {
+        narrative: `${bonusMsg}\n\n${cfg.bossIntro}`,
+        location: bossLoc,
+        pendingCheck: null,
+        stateUpdates: {
+          ...(success ? { xpDelta: 45 } : { hpDelta: -2, xpDelta: 25 }),
+          location: bossLoc,
+        },
+        suggestedActions: [
+          `率先向 ${cfg.bossName} 发起猛攻`,
+          '先观察首领护盾与法阵的致命破绽',
+          `尝试高声质问并动摇 ${cfg.bossName}`,
+        ],
+      };
+    }
+
+    if (/(直接|闯入|推门|冲进|面见)/.test(lower)) {
+      const bossLoc = `${cfg.bossLocation} (Boss HP ${cfg.bossMaxHp}/${cfg.bossMaxHp})`;
+      return {
+        narrative: `${character.name} 不再迟疑，一把推开沉重的内殿大门！\n\n${cfg.bossIntro}`,
+        location: bossLoc,
+        pendingCheck: null,
+        stateUpdates: { location: bossLoc },
+        suggestedActions: [
+          `率先向 ${cfg.bossName} 发起猛攻`,
+          '先观察首领护盾与法阵的致命破绽',
+          `尝试高声质问并动摇 ${cfg.bossName}`,
+        ],
+      };
+    }
+
+    return {
+      narrative: `${character.name} 决定先稳妥处理眼前的内殿危机。你深吸一口气，准备按照自己的方式打开通往最终决战的道路。`,
+      location: cfg.innerSanctumLocation,
+      pendingCheck: {
+        id: `inner-check-${Date.now()}`,
+        label: cfg.innerCheck.label,
+        ability: cfg.innerCheck.ability,
+        skill: cfg.innerCheck.skill,
+        dc: cfg.innerCheck.dc,
+        reason: cfg.innerCheck.reason,
+        mode: 'normal',
+      },
+      suggestedActions: ['投掷检定化解内殿危机'],
+    };
+  }
+
+  // =========================================================================
+  // STAGE 3: AFTER BRANCH COMPLETED -> ADVANCE TO INNER SANCTUM
+  // =========================================================================
+  if (st.stage === 3) {
+    return {
+      narrative: `${cfg.innerSanctumIntro}\n\n在踏入最终首领大厅之前，你可以选择先化解眼前的内殿危机、稍作休整恢复状态，或者直接推门直面幕后黑手。`,
+      location: cfg.innerSanctumLocation,
+      pendingCheck: null,
+      stateUpdates: { location: cfg.innerSanctumLocation },
       suggestedActions: [
-        '在自由骰盘试试手气',
-        '（推荐）点击上方按钮接入真实 AI 模型，继续无限自由冒险',
+        '尝试化解眼前的内殿危机（触发检定）',
+        '在阴影中短暂休整并检查药水',
+        '不再等待，直接推门直面幕后黑手',
       ],
     };
   }
 
-  // Resolving a dice check for the current act
-  if (roll) {
-    const isFinalAct = actIndex === script.acts.length - 1;
+  // =========================================================================
+  // STAGE 2: INSIDE CHOSEN BRANCH (PUZZLE / STEALTH / COMBAT WING)
+  // =========================================================================
+  if (st.stage === 2) {
+    const rewardItem =
+      st.route === 'puzzle'
+        ? cfg.puzzleRewardItem
+        : st.route === 'stealth'
+          ? cfg.stealthRewardItem
+          : cfg.combatWingRewardItem;
 
-    if (isFinalAct) {
-      if (roll.outcome === 'crit_success' || (roll.outcome === 'success' && roll.total >= (roll.dc ?? 14) + 3)) {
-        const end = script.endings.triumph;
+    if (roll) {
+      if (roll.outcome === 'crit_success' || roll.outcome === 'success') {
         return {
-          narrative: `${end.narrative}\n\n—— 本场离线剧本冒险已完结（${end.title}）。点击上方「切换真实 AI 模型」即可用当前角色继续无限自由的史诗续篇！`,
-          location: end.location,
+          narrative: `${roll.outcome === 'crit_success' ? '【大成功！】' : '检定成功！'}你的策略大获全胜！你成功获得了关键战利品「${rewardItem}」（将在最终首领战中为你提供巨大优势），通往更深处的道路已经敞开！`,
+          location,
           pendingCheck: null,
           stateUpdates: {
-            xpDelta: end.xpDelta,
-            goldDelta: end.goldDelta,
-            addItems: end.addItems,
-            location: end.location,
+            xpDelta: roll.outcome === 'crit_success' ? 60 : 40,
+            goldDelta: 20,
+            addItems: [rewardItem],
           },
-          suggestedActions: ['点击右上角接入真实 AI 模型，续写传奇后续'],
+          suggestedActions: [
+            `带着「${rewardItem}」继续深入内殿`,
+            '先在安全处短暂休整再出发',
+          ],
         };
       }
-
-      if (roll.outcome === 'success') {
-        const end = script.endings.bittersweet;
-        return {
-          narrative: `${end.narrative}\n\n—— 本场离线剧本冒险已完结（${end.title}）。点击上方「切换真实 AI 模型」即可用当前角色继续无限自由的史诗续篇！`,
-          location: end.location,
-          pendingCheck: null,
-          stateUpdates: {
-            xpDelta: end.xpDelta,
-            goldDelta: end.goldDelta,
-            addItems: end.addItems,
-            location: end.location,
-          },
-          suggestedActions: ['点击右上角接入真实 AI 模型，续写传奇后续'],
-        };
-      }
-
-      const end = script.endings.narrowEscape;
       return {
-        narrative: `${end.narrative}\n\n—— 本场离线剧本冒险已完结（${end.title}）。点击上方「切换真实 AI 模型」即可用当前角色继续无限自由的史诗续篇！`,
-        location: end.location,
+        narrative: `检定未通过！机关反噬或守卫反击让你受了些伤（HP -3），虽然错失了隐藏战利品，但你强行打开了暗门，通往更深处的道路已经敞开。`,
+        location,
         pendingCheck: null,
         stateUpdates: {
-          hpDelta: end.hpDelta,
-          xpDelta: end.xpDelta,
-          location: end.location,
+          hpDelta: -3,
+          xpDelta: 20,
         },
-        suggestedActions: ['点击右上角接入真实 AI 模型，续写传奇后续'],
+        suggestedActions: [
+          '包扎伤口，短暂休整一下',
+          '立刻沿暗门深入内殿',
+        ],
       };
     }
 
-    // Non-final act outcome -> advance to next act
-    const key =
-      roll.outcome === 'crit_success' ||
-      roll.outcome === 'success' ||
-      roll.outcome === 'failure' ||
-      roll.outcome === 'crit_failure'
-        ? roll.outcome
-        : 'success';
-    const outcomeData = currentAct.outcomes[key];
-    const nextAct = script.acts[actIndex + 1];
+    const activeCheck =
+      st.route === 'puzzle'
+        ? cfg.puzzleCheck
+        : st.route === 'stealth'
+          ? cfg.stealthCheck
+          : cfg.combatWingCheck;
 
     return {
-      narrative: `${outcomeData.narrative}\n\n前方已进入 **${nextAct.actTitle}**（${nextAct.location}），请决定你的下一步行动：`,
-      location: nextAct.location,
-      pendingCheck: null,
-      stateUpdates: {
-        ...('hpDelta' in outcomeData && outcomeData.hpDelta ? { hpDelta: outcomeData.hpDelta } : {}),
-        xpDelta: outcomeData.xpDelta,
-        ...('goldDelta' in outcomeData && outcomeData.goldDelta ? { goldDelta: outcomeData.goldDelta } : {}),
-        ...('addItems' in outcomeData && outcomeData.addItems ? { addItems: outcomeData.addItems } : {}),
-        location: nextAct.location,
+      narrative: `${character.name} 仔细评估眼前的局势，决定立刻动手突破这道难关！`,
+      location,
+      pendingCheck: {
+        id: `branch-check-${Date.now()}`,
+        label: activeCheck.label,
+        ability: activeCheck.ability,
+        skill: activeCheck.skill,
+        dc: activeCheck.dc,
+        reason: activeCheck.reason,
+        mode: st.cluesFound > 0 ? 'advantage' : 'normal',
       },
-      suggestedActions: currentAct.nextPrompts,
+      suggestedActions: ['投掷检定突破当前区域'],
     };
   }
 
-  // Player chose an action in current act -> pick intent branch & emit structured PendingCheck
-  const intent = detectIntent(actionText);
-  const branch = currentAct.branches[intent];
+  // =========================================================================
+  // STAGE 1: AT THE FORK (CHOOSE PUZZLE WING / STEALTH WING / COMBAT WING)
+  // =========================================================================
+  if (st.stage === 1) {
+    if (/(左|书库|解谜|账房|藏书|符文|机关|调查)/.test(lower)) {
+      return {
+        narrative: `${cfg.puzzleIntro}\n\n${st.cluesFound > 0 ? '（得益于你之前收集的线索，此次检定将获得**优势**！）' : ''}`,
+        location: cfg.puzzleLocation,
+        pendingCheck: {
+          id: `puzzle-${Date.now()}`,
+          label: cfg.puzzleCheck.label,
+          ability: cfg.puzzleCheck.ability,
+          skill: cfg.puzzleCheck.skill,
+          dc: cfg.puzzleCheck.dc,
+          reason: cfg.puzzleCheck.reason,
+          mode: st.cluesFound > 0 ? 'advantage' : 'normal',
+        },
+        stateUpdates: { location: cfg.puzzleLocation },
+        suggestedActions: ['投掷检定破解机关', '或者先退回大厅选择另一条路'],
+      };
+    }
 
-  const check: PendingCheck = {
-    id: `check-${actIndex}-${Date.now()}`,
-    label: branch.checkLabel,
-    ability: branch.ability,
-    skill: branch.skill,
-    dc: branch.dc,
-    reason: branch.reason,
-    mode: 'normal',
-  };
+    if (/(潜行|暗廊|锚链|悄悄|偷|武器库|船长室)/.test(lower)) {
+      return {
+        narrative: `${cfg.stealthIntro}`,
+        location: cfg.stealthLocation,
+        pendingCheck: {
+          id: `stealth-${Date.now()}`,
+          label: cfg.stealthCheck.label,
+          ability: cfg.stealthCheck.ability,
+          skill: cfg.stealthCheck.skill,
+          dc: cfg.stealthCheck.dc,
+          reason: cfg.stealthCheck.reason,
+          mode: 'normal',
+        },
+        stateUpdates: { location: cfg.stealthLocation },
+        suggestedActions: ['投掷隐匿检定悄然潜入'],
+      };
+    }
 
+    if (/(强攻|正面|硬闯|战斗|打|火油|踢翻)/.test(lower)) {
+      return {
+        narrative: `${cfg.combatWingIntro}`,
+        location: cfg.combatWingLocation,
+        pendingCheck: {
+          id: `combatwing-${Date.now()}`,
+          label: cfg.combatWingCheck.label,
+          ability: cfg.combatWingCheck.ability,
+          skill: cfg.combatWingCheck.skill,
+          dc: cfg.combatWingCheck.dc,
+          reason: cfg.combatWingCheck.reason,
+          mode: 'normal',
+        },
+        stateUpdates: { location: cfg.combatWingLocation },
+        suggestedActions: ['投掷力量检定正面突破'],
+      };
+    }
+
+    return {
+      narrative: `${cfg.forkIntro}`,
+      location: cfg.forkLocation,
+      pendingCheck: null,
+      suggestedActions: [
+        '走左侧路线：探索解谜区域，寻找削弱 Boss 的秘密',
+        '走右侧暗道：潜行绕过守卫，窃取附魔武器',
+        '正面强攻右侧守卫，强行杀出一条血路',
+      ],
+    };
+  }
+
+  // =========================================================================
+  // STAGE 0: OPENING EXPLORATION, NPC DIALOGUE & CLUE GATHERING
+  // =========================================================================
+  if (roll) {
+    const success = roll.outcome === 'crit_success' || roll.outcome === 'success';
+    if (success) {
+      return {
+        narrative: `${roll.outcome === 'crit_success' ? '【大成功！】' : '检定成功！'}${cfg.npcName} 对你充满信任，郑重地将「${cfg.npcRewardItem}」交到你手中，并为你指明了通往核心区域的捷径！\n\n准备就绪后，你可以立刻动身前往**${cfg.forkLocation}**。`,
+        location: cfg.npcLocation,
+        pendingCheck: null,
+        stateUpdates: {
+          xpDelta: 35,
+          goldDelta: 10,
+          addItems: [cfg.npcRewardItem],
+        },
+        suggestedActions: [
+          `前往${cfg.forkLocation}，正式深入冒险`,
+          '顺便再仔细调查周围散落的痕迹与线索',
+        ],
+      };
+    }
+    return {
+      narrative: `检定未能完全成功，${cfg.npcName} 仍显得心有余悸，只匆匆指了指前方主入口的方向便躲回暗处。不过你至少摸清了敌人的大致去向！`,
+      location: cfg.npcLocation,
+      pendingCheck: null,
+      stateUpdates: { xpDelta: 15 },
+      suggestedActions: [
+        `前往${cfg.forkLocation}，正式深入冒险`,
+        '仔细调查周围散落的痕迹与线索',
+      ],
+    };
+  }
+
+  // Talk to NPC
+  if (/(人|对话|打听|学徒|酒保|修士|交谈|询问|npc)/.test(lower) && !st.npcTalked) {
+    return {
+      narrative: `${cfg.npcDialogue}\n\n你可以尝试帮助或说服他，以换取关键道具「${cfg.npcRewardItem}」；也可以直接告别前往主区域。`,
+      location: cfg.npcLocation,
+      pendingCheck: {
+        id: `npc-check-${Date.now()}`,
+        label: cfg.npcCheck.label,
+        ability: cfg.npcCheck.ability,
+        skill: cfg.npcCheck.skill,
+        dc: cfg.npcCheck.dc,
+        reason: cfg.npcCheck.reason,
+        mode: 'normal',
+      },
+      stateUpdates: { location: cfg.npcLocation },
+      suggestedActions: [
+        '投掷检定帮助/说服对方获取关键道具',
+        `暂不耽搁，直接前往${cfg.forkLocation}`,
+      ],
+    };
+  }
+
+  // Inspect clues (free exploration reward, no forced jump!)
+  if (/(线索|调查|痕迹|检查|观察|脚印|密信|环境|仔细)/.test(lower) && !character.inventory.includes(cfg.clueItem)) {
+    return {
+      narrative: `${cfg.clueText}\n\n你将「${cfg.clueItem}」收入行囊——这份情报在后续解谜与决战中将为你提供**掷骰优势**！`,
+      location: cfg.clueLocation,
+      pendingCheck: null,
+      stateUpdates: {
+        xpDelta: 25,
+        addItems: [cfg.clueItem],
+        location: cfg.clueLocation,
+      },
+      suggestedActions: [
+        !st.npcTalked ? `寻找附近的知情者（${cfg.npcName.split('·')[0]}）打听情报` : `动身前往${cfg.forkLocation}`,
+        `立刻前往${cfg.forkLocation}，选择突破路线`,
+      ],
+    };
+  }
+
+  // Advance to the Fork (Stage 1)
   return {
-    narrative: branch.narrative,
-    location: currentAct.location,
-    pendingCheck: check,
-    suggestedActions: branch.suggestedActions,
+    narrative: `${cfg.forkIntro}`,
+    location: cfg.forkLocation,
+    pendingCheck: null,
+    stateUpdates: { location: cfg.forkLocation },
+    suggestedActions: [
+      '走左侧路线：探索解谜区域，寻找削弱首领的秘密',
+      '走右侧暗道：潜行绕过守卫，窃取附魔武器',
+      '正面强攻右侧守卫，强行杀出一条血路',
+    ],
   };
 }

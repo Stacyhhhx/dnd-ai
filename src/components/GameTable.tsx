@@ -392,10 +392,10 @@ export function GameTable({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d4a359]/25 bg-[#231b14] px-4 py-2 text-xs text-[#d6c9b7] sm:px-6">
             <div className="flex items-center gap-2">
               <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#e9c47c]">
-                离线剧本演示
+                离线剧本模式
               </span>
               <span>
-                当前为三幕多结局固定剧本（零 Token 消耗）。接入自己的大模型即可解锁完全自由剧情。
+                多章节互动剧本（含探索、NPC 对话、道具优势与多回合首领战 · 零 Token）。接入大模型可解锁完全自由剧情。
               </span>
             </div>
             <button
@@ -419,6 +419,7 @@ export function GameTable({
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6">
           {messages.map((msg) => {
             if (msg.role === 'dm') {
+              const parts = msg.content.split(/(\*\*[^*]+\*\*)/g);
               return (
                 <article
                   key={msg.id}
@@ -429,7 +430,15 @@ export function GameTable({
                     <span>地下城主 · DM</span>
                   </div>
                   <div className="font-narrative whitespace-pre-wrap text-[15px] leading-7 text-[#f2e8d9]">
-                    {msg.content}
+                    {parts.map((part, i) =>
+                      part.startsWith('**') && part.endsWith('**') ? (
+                        <strong key={i} className="font-semibold text-[#e9c47c]">
+                          {part.slice(2, -2)}
+                        </strong>
+                      ) : (
+                        <React.Fragment key={i}>{part}</React.Fragment>
+                      )
+                    )}
                   </div>
                   {msg.stateUpdates && (
                     <div className="mt-3 flex flex-wrap gap-2 border-t border-white/10 pt-3 text-xs">
