@@ -56,7 +56,15 @@ export function TabletopApp() {
     DEFAULT_USER_SETTINGS
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialMode, setSettingsInitialMode] = useState<'demo' | 'openai-compatible' | undefined>(undefined);
   const [savingSettings, setSavingSettings] = useState(false);
+
+  const isUsingRealAI = settings.mode === 'openai-compatible' && Boolean(settings.apiKey?.trim());
+
+  const openSettingsModal = (preferredMode?: 'demo' | 'openai-compatible') => {
+    setSettingsInitialMode(preferredMode);
+    setSettingsOpen(true);
+  };
   const [creatingCampaign, setCreatingCampaign] = useState(false);
   const [dmLoading, setDmLoading] = useState(false);
   const [dmError, setDmError] = useState<string | null>(null);
@@ -365,14 +373,12 @@ export function TabletopApp() {
           <button
             id="open-settings-btn"
             type="button"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => openSettingsModal(isUsingRealAI ? 'openai-compatible' : 'openai-compatible')}
             className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-[#e7dccb] transition hover:border-[#d4a359]/50 hover:bg-white/10"
           >
             <Settings className="h-3.5 w-3.5 text-[#d4a359]" />
             <span>
-              {settings.mode === 'openai-compatible' && settings.apiKey
-                ? `DM: ${settings.model}`
-                : 'DM: 内置演示模式'}
+              {isUsingRealAI ? `真实 AI DM: ${settings.model}` : '离线剧本演示 · 接入真实 AI'}
             </span>
           </button>
 
@@ -441,6 +447,8 @@ export function TabletopApp() {
           campaign={activeCampaign}
           dmLoading={dmLoading}
           dmError={dmError}
+          isDemoMode={!isUsingRealAI}
+          onOpenAISettings={() => openSettingsModal('openai-compatible')}
           onBackToLobby={() => setView('lobby')}
           onSendPlayerAction={handleSendPlayerAction}
           onFreeRoll={handleFreeRoll}
@@ -458,7 +466,7 @@ export function TabletopApp() {
                 与 AI 地下城主共谱你的奇幻史诗
               </h1>
               <p className="mt-3 text-sm leading-relaxed text-[#b9aa96] sm:text-base">
-                遵循 D&D 5e 核心规则：自由打造专属角色卡，在关键事件节点通过 d20 检定与优劣势判定推动剧情分支，所有角色与战报实时跨设备同步。
+                遵循 D&D 5e 核心规则：自由打造专属角色卡，在关键事件节点通过 d20 检定与优劣势判定推动剧情分支。未配置 API Key 时可先体验三幕多结局离线演示剧本，接入 DeepSeek / OpenAI / 通义千问等模型后即可开启完全自由的无限跑团。
               </p>
 
               <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -473,11 +481,11 @@ export function TabletopApp() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSettingsOpen(true)}
-                  className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-sm font-medium text-[#e7dccb] transition hover:bg-white/10"
+                  onClick={() => openSettingsModal('openai-compatible')}
+                  className="inline-flex items-center gap-2 rounded-xl border border-[#d4a359]/45 bg-[#d4a359]/12 px-4 py-3 text-sm font-semibold text-[#e9c47c] transition hover:bg-[#d4a359]/22"
                 >
                   <Sparkles className="h-4 w-4 text-[#d4a359]" />
-                  配置自定义 AI 模型
+                  {isUsingRealAI ? `已接入 ${settings.model}` : '接入真实 AI 模型（推荐）'}
                 </button>
               </div>
             </div>
@@ -578,6 +586,7 @@ export function TabletopApp() {
 
       <SettingsModal
         open={settingsOpen}
+        initialMode={settingsInitialMode}
         settings={settings}
         isSignedIn={Boolean(user)}
         saving={savingSettings}

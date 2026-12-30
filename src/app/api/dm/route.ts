@@ -183,6 +183,7 @@ export async function POST(req: NextRequest) {
     ) {
       const demoReply = generateDemoDMResponse({
         character,
+        scenario: scenario || '',
         location: location || '未知之地',
         actionText,
         roll,

@@ -37,6 +37,8 @@ interface GameTableProps {
   campaign: Campaign;
   dmLoading: boolean;
   dmError: string | null;
+  isDemoMode: boolean;
+  onOpenAISettings: () => void;
   onBackToLobby: () => void;
   onSendPlayerAction: (actionText: string, roll?: DiceRollRecord | null) => Promise<void>;
   onFreeRoll: (roll: DiceRollRecord) => Promise<void>;
@@ -48,6 +50,8 @@ export function GameTable({
   campaign,
   dmLoading,
   dmError,
+  isDemoMode,
+  onOpenAISettings,
   onBackToLobby,
   onSendPlayerAction,
   onFreeRoll,
@@ -382,6 +386,27 @@ export function GameTable({
             {showMobileSheet ? '收起角色卡' : `角色卡 (HP ${character.hp}/${character.maxHp})`}
           </button>
         </div>
+
+        {/* Scripted Demo Mode Notice Banner */}
+        {isDemoMode && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d4a359]/25 bg-[#231b14] px-4 py-2 text-xs text-[#d6c9b7] sm:px-6">
+            <div className="flex items-center gap-2">
+              <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#e9c47c]">
+                离线剧本演示
+              </span>
+              <span>
+                当前为三幕多结局固定剧本（零 Token 消耗）。接入自己的大模型即可解锁完全自由剧情。
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenAISettings}
+              className="shrink-0 rounded-lg border border-[#d4a359]/50 bg-[#d4a359]/15 px-2.5 py-1 font-semibold text-[#e9c47c] transition hover:bg-[#d4a359] hover:text-[#13100e]"
+            >
+              切换真实 AI 模型
+            </button>
+          </div>
+        )}
 
         {/* Mobile Collapsible Character Sheet */}
         {showMobileSheet && (

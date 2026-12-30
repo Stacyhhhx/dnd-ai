@@ -7,6 +7,7 @@ import type { DMProviderPreset, UserSettings } from '@/types/dnd';
 
 interface SettingsModalProps {
   open: boolean;
+  initialMode?: 'demo' | 'openai-compatible';
   settings: Omit<UserSettings, 'ownerId' | 'updatedAt'>;
   isSignedIn: boolean;
   saving: boolean;
@@ -16,6 +17,7 @@ interface SettingsModalProps {
 
 export function SettingsModal({
   open,
+  initialMode,
   settings,
   isSignedIn,
   saving,
@@ -31,14 +33,14 @@ export function SettingsModal({
 
   useEffect(() => {
     if (open) {
-      setMode(settings.mode);
+      setMode(initialMode ?? settings.mode);
       setPreset(settings.preset);
       setBaseUrl(settings.baseUrl);
       setModel(settings.model);
       setApiKey(settings.apiKey ?? '');
       setError(null);
     }
-  }, [open, settings]);
+  }, [open, initialMode, settings]);
 
   if (!open) return null;
 
@@ -60,6 +62,10 @@ export function SettingsModal({
       }
       if (!model.trim()) {
         setError('请填写模型名称（例如 deepseek-chat 或 gpt-4o-mini）。');
+        return;
+      }
+      if (!apiKey.trim()) {
+        setError('请填写 API Key；如暂未准备 Key，可先切换回「离线剧本演示」。');
         return;
       }
     }
@@ -103,21 +109,7 @@ export function SettingsModal({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={() => setMode('demo')}
-              className={`rounded-xl border px-3.5 py-3 text-left transition ${
-                mode === 'demo'
-                  ? 'border-[#d4a359] bg-[#d4a359]/15 text-[#f2e8d9]'
-                  : 'border-white/10 bg-black/25 text-[#b9aa96] hover:border-white/20'
-              }`}
-            >
-              <div className="text-sm font-semibold">内置演示 DM</div>
-              <div className="mt-0.5 text-xs text-[#b9aa96]">
-                无需 API Key，即刻体验检定与剧情
-              </div>
-            </button>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <button
               type="button"
               onClick={() => setMode('openai-compatible')}
@@ -127,9 +119,28 @@ export function SettingsModal({
                   : 'border-white/10 bg-black/25 text-[#b9aa96] hover:border-white/20'
               }`}
             >
-              <div className="text-sm font-semibold">OpenAI 兼容模型</div>
-              <div className="mt-0.5 text-xs text-[#b9aa96]">
-                DeepSeek / OpenAI / 通义千问等
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-sm font-semibold">真实 AI 模型</span>
+                <span className="rounded bg-[#d4a359] px-1.5 py-0.5 text-[10px] font-bold text-[#13100e]">
+                  推荐
+                </span>
+              </div>
+              <div className="mt-1 text-xs text-[#b9aa96]">
+                接入 DeepSeek / OpenAI / 通义千问，完全自由剧情
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('demo')}
+              className={`rounded-xl border px-3.5 py-3 text-left transition ${
+                mode === 'demo'
+                  ? 'border-[#d4a359] bg-[#d4a359]/15 text-[#f2e8d9]'
+                  : 'border-white/10 bg-black/25 text-[#b9aa96] hover:border-white/20'
+              }`}
+            >
+              <div className="text-sm font-semibold">离线剧本演示</div>
+              <div className="mt-1 text-xs text-[#b9aa96]">
+                免 API Key · 三幕多结局固定剧本（零 Token）
               </div>
             </button>
           </div>
