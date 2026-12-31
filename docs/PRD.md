@@ -150,10 +150,70 @@ flowchart TD
 
 ---
 
-## 7. 后续迭代规划（Roadmap）
+## 7. V3 多人联机跑团设计（2~4 人好友私密团）
+
+### 7.1 核心组队与入座流程
+1. **房主建房**：房主创建冒险或将现有单人冒险开启为联机房间，系统生成 **6 位唯一邀请码**（如 `DRG-842`）与一键复制邀请链接（`https://dragon-chronicle.cloud.run/?join=DRG-842`），房间上限 **4 名玩家**（含房主）。
+2. **好友入座**：受邀好友打开链接（或在大厅输入邀请码）→ 登录 Google 账号 → 通过 5 步建卡向导创建自己的女性冒险者角色卡 → 加入 `memberIds` 并在 `partyMembers[uid]` 中登记角色卡，实时同屏可见所有队友头像、血量、职业与在线状态。
+3. **成员管理**：房主可关闭/重新开启招募、复制邀请链接、或踢出离线/异常成员；成员可随时查看全体队友角色卡摘要。
+
+### 7.2 双阶段推进节奏（探索集结 vs 战斗先攻）
+
+```mermaid
+sequenceDiagram
+    participant P1 as 房主 (Host)
+    participant P2 as 队友 (Player 2~4)
+    participant DB as Firestore 实时房间
+    participant API as 服务端 /api/dm (Admin SDK)
+    participant LLM as 房主 AI 模型
+
+    Note over P1,P2: 【探索阶段：自由发言 + 集结结算】
+    P1->>DB: 提交本轮行动意向 / 队内对话
+    P2->>DB: 提交本轮行动意向 并点击「准备就绪」
+    P1->>API: 全员就绪或房主点击「交由 AI DM 统一推演」(附带 Firebase ID Token)
+    API->>DB: 校验调用者为房间成员 & 服务端读取房主加密配置
+    API->>LLM: 发送全体角色卡 + 本轮所有玩家行动集合
+    LLM-->>API: 返回多人联合叙事 + 针对特定玩家(targetUid)的检定/状态更新
+    API-->>DB: 实时广播新剧情与各成员专属状态变更
+
+    Note over P1,P2: 【战斗阶段：严格 D&D 5e 先攻轮流】
+    DB-->>P1: 投掷全体玩家 + 敌人先攻，生成行动顺序条
+    P2->>DB: 轮到 P2 时，仅 P2 战斗操作栏激活 (d20 命中 -> 伤害骰)
+    P2->>API: 提交本回合战斗结算，服务端推进 activeTurnIndex 至下一单位
+```
+
+- **探索阶段（自由发言 + 统一结算）**：
+  - 玩家可在「队内交流 / 行动暂存区」自由讨论、提出各自行动（如战士前排警戒、游荡者侦察门锁、法师检测魔法）；
+  - 每位玩家提交后可切换「已就绪」状态；当**全员就绪**或**房主手动点击「由 DM 统一结算」**时，一次性打包本轮所有成员行动发送给 AI DM；
+  - AI DM 可在回复中指定 **某位具体玩家（`targetUid`）** 或 **全队** 进行技能检定（例如仅要求游荡者进行隐匿检定）。
+- **战斗阶段（严格先攻轮流制）**：
+  - 遭遇战触发时，为**全部 2~4 名玩家与所有敌人**自动掷先攻排序；
+  - 只有当前 `activeTurnIndex` 对应的行动者可操作战斗行动栏（武器攻击/施法/技能/药水），其他队友实时观看其掷骰特写与血条变化；
+  - 若某队友掉线超时，房主拥有「代为跳过/托管本回合」权限，避免卡死战局。
+
+### 7.3 房主 AI Key 共享安全架构（零密钥泄露）
+为实现「**队友免配置 API Key、进房即玩**」且**绝不把房主 API Key 下发到队友浏览器**：
+1. 队友端向 `/api/dm` 发起请求时，仅在 `Authorization: Bearer <Firebase_ID_Token>` 中携带自己的身份令牌与 `campaignId`，**不传递任何模型 Key**；
+2. 服务端使用 `firebase-admin` 校验 ID Token 签名，验证 `uid in campaign.memberIds`；
+3. 校验通过后，服务端直接用 Admin SDK 读取房主私有文档 `userSettings/{campaign.ownerId}` 中的模型配置与 API Key，代为请求 DeepSeek / OpenAI / 通义千问 / Gemini，再把 AI DM 结果写回或返回给客户端；
+4. `firestore.rules` 保持 `userSettings/{userId}` 严格仅本人可读，队友永远无法直接读取房主 Key。
+
+### 7.4 多人数据模型与安全规则扩展
+- `campaigns/{campaignId}` 新增字段：
+  - `isMultiplayer: boolean`、`inviteCode: string`（6 位大写字母数字）、`maxPlayers: number`（2~4）
+  - `memberIds: string[]`（包含 `ownerId` 与最多 3 名队友 UID，唯一无重复）
+  - `partyMembers: Record<uid, { uid, displayName, ready, queuedAction, character: CharacterSheet }>`
+- `firestore.rules` 升级要点：
+  - `get` / `list`：允许 `request.auth.uid in resource.data.memberIds`（列表查询改用 `where('memberIds', 'array-contains', uid)`）；
+  - 通过邀请码入房：使用独立只读索引或服务端受控加入接口（`POST /api/rooms/join`），防止任意用户遍历所有房间，且服务端校验人数上限与邀请码有效性后原子写入 `memberIds` 与 `partyMembers[uid]`；
+  - 权限分级：仅房主可删除房间、踢出成员或修改招募状态；队友仅可更新自身角色卡、就绪状态与战斗当前回合操作。
+
+---
+
+## 8. 后续迭代规划（Roadmap）
 
 | 阶段 | 规划重点 |
 | :--- | :--- |
-| **V2.1（近期优化）** | 补齐牧师 / 游侠 / 吟游诗人 3 张独立女性手绘立绘；支持角色卡 JSON 导出与战报长图分享；增加角色卡内装备切换（换武器/穿戴新护甲自动重算 AC） |
-| **V2.2（规则深化）** | 2~5 级职业专长与子职选择；更多 2 环法术与异常状态（中毒/倒地/隐形/专注）自动结算；战斗中敌人多轮独立行动动画 |
-| **V3.0（社交与扩展）** | 自定义模组工坊（玩家可导入/分享自定义地图与开局剧本）；多人联机跑团房间（房主邀请好友同屏跑团，共享 Firestore 实时状态） |
+| **V2.1（近期美术与体验打磨）** | 补齐牧师 / 游侠 / 吟游诗人 3 张独立女性手绘立绘；支持角色卡 JSON 导出与战报长图分享；增加角色卡内装备切换（换武器/穿戴新护甲自动重算 AC） |
+| **V3.0（多人联机跑团）** | 落地第 7 章完整联机体系：6 位邀请码/链接入房、2~4 人同桌队友面板、探索集结就绪机制、多人先攻轮流战斗、服务端 Admin SDK 房主 Key 安全代调 |
+| **V3.1（规则与工坊深化）** | 2~5 级职业专长与子职选择；异常状态自动结算；自定义模组工坊（玩家可导入/分享自定义地图与开局剧本） |
