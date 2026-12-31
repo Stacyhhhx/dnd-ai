@@ -297,7 +297,7 @@ export function CharacterCreator({
           imageProvider: settings.imageProvider,
           apiKey: effectiveKey,
           model: settings.imageModel,
-          prompt: `Fantasy RPG portrait of a ${selectedRace.name} ${selectedSubrace.name} ${selectedClass.name} named ${name}, wearing ${previewSheet.inventory[1]?.name || 'adventurer gear'}, holding ${previewSheet.equippedWeapon.name}. ${personality}`,
+          prompt: `Painterly dark fantasy RPG portrait of a female ${selectedRace.name} ${selectedSubrace.name} ${selectedClass.name} named ${name}, wearing ${previewSheet.inventory[1]?.name || 'adventurer gear'}, holding ${previewSheet.equippedWeapon.name}. ${personality}`,
         }),
       });
       const data = (await res.json()) as { imageUrl?: string; error?: string };
@@ -881,22 +881,31 @@ export function CharacterCreator({
                     {generatingPortrait ? 'AI 绘制立绘中...' : 'AI 动态绘制立绘'}
                   </button>
                 </div>
-                <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-                  {CLASSES.map((c) => {
-                    const url = CLASS_PORTRAIT_MAP[c.id];
-                    const active = portraitUrl === url;
+                <div className="grid grid-cols-3 gap-3 sm:grid-cols-3">
+                  {[
+                    { id: 'female_fighter', label: '女战士 / 骑士', url: '/art/portrait_fighter.jpg' },
+                    { id: 'female_wizard', label: '女法师 / 圣职', url: '/art/portrait_wizard.jpg' },
+                    { id: 'female_rogue', label: '女游荡者 / 游侠', url: '/art/portrait_rogue.jpg' },
+                  ].map((p) => {
+                    const active = portraitUrl === p.url;
                     return (
                       <button
-                        key={c.id}
+                        key={p.id}
                         type="button"
-                        onClick={() => setPortraitUrl(url)}
+                        onClick={() => setPortraitUrl(p.url)}
                         className={`relative aspect-[3/4] overflow-hidden rounded-xl border-2 transition ${
-                          active ? 'border-[#d4a359] ring-2 ring-[#d4a359]/40' : 'border-white/10 opacity-75 hover:opacity-100'
+                          active
+                            ? 'border-[#d4a359] ring-2 ring-[#d4a359]/40'
+                            : 'border-white/10 opacity-80 hover:opacity-100'
                         }`}
                       >
-                        <img src={url} alt={c.name} className="h-full w-full object-cover object-top" />
-                        <span className="absolute bottom-0 left-0 right-0 bg-black/70 py-0.5 text-center text-[10px] text-[#f2e8d9]">
-                          {c.name}
+                        <img
+                          src={p.url}
+                          alt={p.label}
+                          className="h-full w-full object-cover object-top"
+                        />
+                        <span className="absolute bottom-0 left-0 right-0 bg-black/75 py-1 text-center text-[11px] font-medium text-[#f2e8d9]">
+                          {p.label}
                         </span>
                       </button>
                     );
