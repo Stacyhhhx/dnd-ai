@@ -2,112 +2,60 @@
   "entities": {
     "Campaign": {
       "title": "Campaign",
-      "description": "A solo D&D 5e campaign with character sheet, dice check state, and narrative history owned by a signed-in player.",
+      "description": "A solo D&D 5e tabletop sandbox campaign with full character sheet, interactive node map, quests, NPCs, turn-based combat state, dice checks, and narrative log.",
       "type": "object",
       "properties": {
-        "ownerId": {
-          "type": "string",
-          "description": "Firebase Auth UID of the campaign owner.",
-          "maxLength": 128
-        },
-        "title": {
-          "type": "string",
-          "description": "Campaign title.",
-          "maxLength": 120
-        },
-        "scenario": {
-          "type": "string",
-          "description": "Selected starting scenario or world setting.",
-          "maxLength": 120
-        },
-        "location": {
-          "type": "string",
-          "description": "Current in-game location.",
-          "maxLength": 120
-        },
-        "status": {
-          "type": "string",
-          "description": "Campaign lifecycle status.",
-          "enum": ["active", "completed"]
-        },
-        "character": {
-          "type": "object",
-          "description": "Full D&D 5e character sheet including abilities, skills, HP, AC, and inventory."
-        },
-        "pendingCheck": {
-          "type": "object",
-          "description": "Active dice check requested by the AI DM, or null if none is pending."
-        },
-        "suggestedActions": {
-          "type": "array",
-          "description": "Contextual action suggestions from the AI DM."
-        },
-        "messages": {
-          "type": "array",
-          "description": "Ordered narrative log of DM prompts, player actions, and dice rolls."
-        },
-        "createdAt": {
-          "type": "number",
-          "description": "Epoch milliseconds when the campaign was created."
-        },
-        "updatedAt": {
-          "type": "number",
-          "description": "Epoch milliseconds when the campaign was last updated."
-        }
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 120 },
+        "scenario": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 120 },
+        "sceneTheme": { "type": "string", "enum": ["forest_ruins", "harbor_tavern", "frost_monastery", "dungeon_sanctum"] },
+        "sceneImageUrl": { "type": "string", "maxLength": 1024 },
+        "status": { "type": "string", "enum": ["active", "completed"] },
+        "character": { "type": "object" },
+        "mapNodes": { "type": "array" },
+        "quests": { "type": "array" },
+        "npcs": { "type": "array" },
+        "eventNodes": { "type": "array" },
+        "combat": { "type": "object" },
+        "pendingCheck": { "type": "object" },
+        "suggestedActions": { "type": "array" },
+        "messages": { "type": "array" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
       },
-      "required": ["ownerId", "title", "scenario", "location", "status", "character", "messages", "createdAt", "updatedAt"]
+      "required": [
+        "ownerId", "title", "scenario", "location", "sceneTheme", "sceneImageUrl",
+        "status", "character", "mapNodes", "quests", "npcs", "eventNodes",
+        "combat", "pendingCheck", "suggestedActions", "messages", "createdAt", "updatedAt"
+      ]
     },
     "UserSettings": {
       "title": "UserSettings",
-      "description": "Per-user AI DM OpenAI-compatible provider preferences synced across devices.",
+      "description": "Per-user AI DM LLM and optional image generation provider preferences synced across devices.",
       "type": "object",
       "properties": {
-        "ownerId": {
-          "type": "string",
-          "description": "Firebase Auth UID matching the document ID.",
-          "maxLength": 128
-        },
-        "mode": {
-          "type": "string",
-          "description": "DM engine mode: demo or openai-compatible.",
-          "enum": ["demo", "openai-compatible"]
-        },
-        "preset": {
-          "type": "string",
-          "description": "Provider preset identifier.",
-          "maxLength": 64
-        },
-        "baseUrl": {
-          "type": "string",
-          "description": "OpenAI-compatible API base URL.",
-          "maxLength": 300
-        },
-        "model": {
-          "type": "string",
-          "description": "Model identifier.",
-          "maxLength": 120
-        },
-        "apiKey": {
-          "type": "string",
-          "description": "Optional user-supplied API key for their chosen OpenAI-compatible provider.",
-          "maxLength": 512
-        },
-        "updatedAt": {
-          "type": "number",
-          "description": "Epoch milliseconds when settings were last updated."
-        }
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "preset": { "type": "string", "enum": ["deepseek", "openai", "qwen", "gemini", "openrouter", "custom"] },
+        "baseUrl": { "type": "string", "maxLength": 300 },
+        "model": { "type": "string", "maxLength": 120 },
+        "apiKey": { "type": "string", "maxLength": 512 },
+        "imageProvider": { "type": "string", "enum": ["preset", "openai", "gemini"] },
+        "imageApiKey": { "type": "string", "maxLength": 512 },
+        "imageModel": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "number" }
       },
-      "required": ["ownerId", "mode", "preset", "baseUrl", "model", "updatedAt"]
+      "required": ["ownerId", "preset", "baseUrl", "model", "imageProvider", "updatedAt"]
     }
   },
   "firestore": {
     "/campaigns/{campaignId}": {
       "schema": "Campaign",
-      "description": "User-owned D&D 5e campaigns synced across devices."
+      "description": "User-owned V2 D&D 5e sandbox campaigns."
     },
     "/userSettings/{userId}": {
       "schema": "UserSettings",
-      "description": "Per-user AI DM provider configuration keyed by Firebase Auth UID."
+      "description": "Per-user AI DM & image provider settings keyed by Firebase Auth UID."
     }
   }
 }
